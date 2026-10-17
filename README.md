@@ -11,8 +11,8 @@
 ## 目录结构
 
 ```
-docs/                      方案、验证证据、实施计划、风险、工程约定
-packages/dsh-remote/       插件包（TS）
+docs/                      方案、验证证据、实施计划、风险、工程约定、隧道协议
+packages/dsh-remote/       插件包（TS）：协议 + 上游转发
 probe/                     非破坏性验证脚本与 overlay
 ```
 
@@ -23,19 +23,23 @@ probe/                     非破坏性验证脚本与 overlay
 npm --prefix packages/dsh-remote install
 npm --prefix packages/dsh-remote run build
 
-# 2) 第 0 步验证（隔离 DSH_HOME，不触碰 ~/.dsh）
+# 2) 第 0 步验证：装载 / 端口 / Host（隔离 DSH_HOME，不触碰 ~/.dsh）
 sh probe/verify-step0.sh
+
+# 3) 第 1a 步验证：HTTP 全链路 + token 兑换 + WS 101 升级
+sh probe/verify-step1-upstream.sh
 ```
 
-预期输出末尾为 `verify-step0: PASS`。
+两个脚本的预期输出末尾分别是 `verify-step0: PASS` 与 `step1a: PASS`。
 
 ## 当前进度
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 第 0 步 | 骨架 + 装载/端口/Host 验证 | ✅ 已通过（6/6 检查） |
-| 第 1 步 | 隧道 MVP（HTTP + WS 流式转发） | ⏳ 待开始 |
-| 第 2 步 | 硬化（HTTPS/HSTS、审计、断线止损） | ⏳ 待开始 |
+| 第 0 步 | 骨架 + 装载/端口/Host 验证 | ✅ 6/6 通过 |
+| 第 1a 步 | 隧道核心（协议 + 上游转发，含 WS 升级） | ✅ 11/11 通过 |
+| 第 1b 步 | 出站隧道客户端 + relay | ⏳ 下一步 |
+| 第 2 步 | 硬化（HTTPS/HSTS、审计、断线止损） | ⏳ |
 
 ## 核心机制（一句话）
 
