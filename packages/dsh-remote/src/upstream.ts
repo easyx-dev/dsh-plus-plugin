@@ -6,8 +6,8 @@
  *
  * Two forwarding modes exist because DSH needs both:
  *
- *   - **Plain HTTP** (`req`/`body`/`end` → `res`/`data`/`done`) for the RPC
- *     bridge, the static GUI, uploads and downloads.
+ *   - **Plain HTTP** (`req`/body/`end` → `res`/data/`done`) for the RPC bridge,
+ *     the static GUI, uploads and downloads.
  *   - **WebSocket upgrade** (`upgrade` → `upgraded`/`refused`) for
  *     `/api/remote.mux`. Without it the GUI never leaves "connecting".
  *
@@ -19,13 +19,7 @@
 import { request as httpRequest } from 'node:http'
 import { connect as netConnect, type Socket } from 'node:net'
 import type { ClientRequest, IncomingMessage } from 'node:http'
-import {
-  decodeChunk,
-  encodeChunk,
-  type Frame,
-  type StreamId,
-  type WireHeaders,
-} from './protocol.js'
+import type { ControlFrame, DataFrame, DataKind, StreamId, WireHeaders } from './protocol.js'
 
 /**
  * Headers that describe the *inbound* hop and must not be replayed on the
@@ -52,8 +46,11 @@ const HOP_BY_HOP = new Set([
  */
 const UPGRADE_DROP = new Set(['transfer-encoding', 'keep-alive', 'proxy-connection'])
 
-/** Sends frames back toward the relay. */
-export type FrameSink = (frame: Frame) => void
+/** Sends a control frame toward the relay. */
+export type ControlSink = (frame: ControlFrame) => void
+
+/** Sends one data chunk toward the relay. */
+export type DataSink = (kind: DataKind, id: StreamId, payload: Uint8Array) => void
 
 /** Reports a diagnostic message. */
 export type Reporter = (message: string) => void
@@ -62,7 +59,6 @@ export type Reporter = (message: string) => void
 interface HttpStream {
   readonly kind: 'http'
   readonly req: ClientRequest
-  readonly res?: IncomingMessage
   settled: boolean
 }
 
@@ -111,7 +107,6 @@ export function upgradeHeaders(headers: WireHeaders): WireHeaders {
     Object.keys(out).some((name) => name.toLowerCase() === target)
   if (!has('connection')) out['Connection'] = 'Upgrade'
   if (!has('upgrade')) out['Upgrade'] = 'websocket'
-  if (!has('host') && typeof headers['host'] === 'string') out['host'] = headers['host']
   return out
 }
 
@@ -125,12 +120,14 @@ export class UpstreamForwarder {
 
   /**
    * @param port - the loopback port DSH bound.
-   * @param sink - where reply frames are written.
+   * @param controls - control frame sink.
+   * @param data - data chunk sink.
    * @param report - diagnostic sink.
    */
   constructor(
     private readonly port: number,
-    private readonly sink: FrameSink,
+    private readonly controls: ControlSink,
+    private readonly data: DataSink,
     private readonly report: Reporter,
   ) {}
 
@@ -140,17 +137,14 @@ export class UpstreamForwarder {
   }
 
   /**
-   * Handle one validated frame from the relay.
+   * Handle one validated control frame from the relay.
    *
-   * @param frame - a frame produced by {@link parseFrame}.
+   * @param frame - a frame produced by `parseControlFrame`.
    */
-  handle(frame: Frame): void {
+  handleControl(frame: ControlFrame): void {
     switch (frame.t) {
       case 'req':
         this.startHttp(frame.id, frame.method, frame.path, frame.headers)
-        return
-      case 'body':
-        this.writeHttpBody(frame.id, frame.chunk)
         return
       case 'end':
         this.endHttpBody(frame.id)
@@ -158,20 +152,41 @@ export class UpstreamForwarder {
       case 'upgrade':
         this.startUpgrade(frame.id, frame.path, frame.headers)
         return
-      case 'frame':
-        this.writeSocket(frame.id, frame.chunk)
-        return
       case 'cancel':
-        this.cancel(frame.id, frame.reason ?? 'cancelled by relay')
+        this.cancel(frame.id)
         return
-      // Reply-only frames are not meaningful inbound.
+      // Reply-only or handshake frames are not meaningful inbound here.
       case 'res':
-      case 'data':
       case 'done':
       case 'upgraded':
       case 'refused':
       case 'error':
-        this.report(`ignoring inbound ${frame.t} frame for stream ${frame.id}`)
+      case 'hello':
+      case 'welcome':
+      case 'denied':
+        this.report(`ignoring inbound ${frame.t} frame`)
+        return
+      default:
+        return
+    }
+  }
+
+  /**
+   * Handle one validated data chunk from the relay.
+   *
+   * @param frame - a frame produced by `decodeDataFrame`.
+   */
+  handleData(frame: DataFrame): void {
+    switch (frame.kind) {
+      case 'body':
+        this.writeHttpBody(frame.id, frame.payload)
+        return
+      case 'socket':
+        this.writeSocket(frame.id, frame.payload)
+        return
+      // `data` is plugin → relay only.
+      case 'data':
+        this.report(`ignoring inbound data frame for stream ${String(frame.id)}`)
         return
       default:
         return
@@ -179,15 +194,15 @@ export class UpstreamForwarder {
   }
 
   /** Release every stream; called when the tunnel drops. */
-  dispose(reason: string): void {
+  dispose(): void {
     for (const id of [...this.streams.keys()]) {
-      this.release(id, reason)
+      this.release(id)
     }
   }
 
   private startHttp(id: StreamId, method: string, path: string, headers: WireHeaders): void {
     if (this.streams.has(id)) {
-      this.report(`duplicate stream id ${id}; refusing`)
+      this.report(`duplicate stream id ${String(id)}; refusing`)
       return
     }
     const req = httpRequest({
@@ -203,21 +218,18 @@ export class UpstreamForwarder {
 
     req.on('response', (res) => {
       if (stream.settled) return
-      const entry = this.streams.get(id)
-      if (entry?.kind === 'http') {
-        // Response headers are forwarded verbatim, including `set-cookie` and
-        // `content-length`; the body is streamed rather than buffered.
-        this.sink({ t: 'res', id, status: res.statusCode ?? 502, headers: flattenHeaders(res) })
-      }
+      // Response headers are forwarded verbatim, including `set-cookie` and
+      // `content-length`; the body is streamed rather than buffered.
+      this.controls({ t: 'res', id, status: res.statusCode ?? 502, headers: flattenHeaders(res) })
       res.on('data', (chunk: Buffer) => {
         if (stream.settled) return
-        this.sink({ t: 'data', id, chunk: encodeChunk(chunk) })
+        this.data('data', id, chunk)
       })
       res.on('end', () => {
         if (stream.settled) return
         stream.settled = true
         this.streams.delete(id)
-        this.sink({ t: 'done', id })
+        this.controls({ t: 'done', id })
       })
       res.on('error', (error: Error) => {
         this.fail(id, `upstream response error: ${error.message}`)
@@ -229,20 +241,20 @@ export class UpstreamForwarder {
     })
   }
 
-  private writeHttpBody(id: StreamId, chunk: string): void {
+  private writeHttpBody(id: StreamId, payload: Uint8Array): void {
     const stream = this.streams.get(id)
     if (stream?.kind !== 'http') {
-      this.report(`body frame for unknown http stream ${id}`)
+      this.report(`body chunk for unknown http stream ${String(id)}`)
       return
     }
     if (stream.req.writableEnded) return
-    stream.req.write(decodeChunk(chunk))
+    stream.req.write(payload)
   }
 
   private endHttpBody(id: StreamId): void {
     const stream = this.streams.get(id)
     if (stream?.kind !== 'http') {
-      this.report(`end frame for unknown http stream ${id}`)
+      this.report(`end frame for unknown http stream ${String(id)}`)
       return
     }
     if (!stream.req.writableEnded) stream.req.end()
@@ -259,7 +271,7 @@ export class UpstreamForwarder {
    */
   private startUpgrade(id: StreamId, path: string, headers: WireHeaders): void {
     if (this.streams.has(id)) {
-      this.report(`duplicate stream id ${id}; refusing`)
+      this.report(`duplicate stream id ${String(id)}; refusing`)
       return
     }
 
@@ -278,10 +290,10 @@ export class UpstreamForwarder {
     // The 101 handshake is parsed before switching to raw frame forwarding.
     let buffer = Buffer.alloc(0)
     let upgraded = false
-    const onData = (chunk: Buffer): void => {
+    socket.on('data', (chunk: Buffer) => {
       if (stream.settled) return
       if (upgraded) {
-        this.sink({ t: 'frame', id, chunk: encodeChunk(chunk) })
+        this.data('socket', id, chunk)
         return
       }
       buffer = Buffer.concat([buffer, chunk])
@@ -296,53 +308,50 @@ export class UpstreamForwarder {
       if (status !== 101) {
         stream.settled = true
         this.streams.delete(id)
-        this.sink({ t: 'refused', id, status, headers: parseHeadHeaders(head) })
+        this.controls({ t: 'refused', id, status, headers: parseHeadHeaders(head) })
         socket.destroy()
         return
       }
 
       upgraded = true
       const selected = parseHeadHeaders(head)['sec-websocket-protocol']
-      this.sink(
-        selected === undefined
-          ? { t: 'upgraded', id }
-          : { t: 'upgraded', id, protocol: selected },
+      this.controls(
+        selected === undefined ? { t: 'upgraded', id } : { t: 'upgraded', id, protocol: selected },
       )
-      if (rest.length > 0) this.sink({ t: 'frame', id, chunk: encodeChunk(rest) })
-    }
+      if (rest.length > 0) this.data('socket', id, rest)
+    })
 
-    socket.on('data', onData)
     socket.on('error', (error: Error) => this.fail(id, `upstream socket error: ${error.message}`))
     socket.on('close', () => {
       if (stream.settled) return
       stream.settled = true
       this.streams.delete(id)
-      this.sink({ t: 'done', id })
+      this.controls({ t: 'done', id })
     })
   }
 
-  private writeSocket(id: StreamId, chunk: string): void {
+  private writeSocket(id: StreamId, payload: Uint8Array): void {
     const stream = this.streams.get(id)
     if (stream?.kind !== 'socket') {
-      this.report(`frame for unknown socket stream ${id}`)
+      this.report(`socket chunk for unknown stream ${String(id)}`)
       return
     }
     if (stream.settled || stream.socket.destroyed) return
-    stream.socket.write(decodeChunk(chunk))
+    stream.socket.write(payload)
   }
 
-  private cancel(id: StreamId, reason: string): void {
+  private cancel(id: StreamId): void {
     if (!this.streams.has(id)) return
-    this.release(id, reason)
+    this.release(id)
   }
 
   private fail(id: StreamId, message: string): void {
     if (!this.streams.has(id)) return
-    this.sink({ t: 'error', id, message })
-    this.release(id, message)
+    this.controls({ t: 'error', id, message })
+    this.release(id)
   }
 
-  private release(id: StreamId, reason: string): void {
+  private release(id: StreamId): void {
     const stream = this.streams.get(id)
     if (stream === undefined) return
     stream.settled = true
@@ -352,7 +361,6 @@ export class UpstreamForwarder {
     } else if (!stream.socket.destroyed) {
       stream.socket.destroy()
     }
-    void reason
   }
 }
 
@@ -369,9 +377,8 @@ export class UpstreamForwarder {
 export function flattenHeaders(res: IncomingMessage): WireHeaders {
   const out: WireHeaders = {}
   for (const [name, value] of Object.entries(res.headers)) {
-    const lower = name.toLowerCase()
     if (value === undefined) continue
-    out[lower] = Array.isArray(value) ? value.join('\n') : value
+    out[name.toLowerCase()] = Array.isArray(value) ? value.join('\n') : value
   }
   return out
 }

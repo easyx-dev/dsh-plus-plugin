@@ -28,9 +28,12 @@ sh probe/verify-step0.sh
 
 # 3) 第 1a 步验证：HTTP 全链路 + token 兑换 + WS 101 升级
 sh probe/verify-step1-upstream.sh
+
+# 4) 第 1b 步验证：隧道客户端端到端（mock relay ↔ 插件 ↔ 真实 DSH，双 framing）
+sh probe/verify-step1b-tunnel.sh
 ```
 
-两个脚本的预期输出末尾分别是 `verify-step0: PASS` 与 `step1a: PASS`。
+预期输出末尾依次为 `verify-step0: PASS`、`step1a: PASS`、`step1b: PASS`。
 
 ## 当前进度
 
@@ -38,8 +41,15 @@ sh probe/verify-step1-upstream.sh
 |---|---|---|
 | 第 0 步 | 骨架 + 装载/端口/Host 验证 | ✅ 6/6 通过 |
 | 第 1a 步 | 隧道核心（协议 + 上游转发，含 WS 升级） | ✅ 11/11 通过 |
-| 第 1b 步 | 出站隧道客户端 + relay | ⏳ 下一步 |
-| 第 2 步 | 硬化（HTTPS/HSTS、审计、断线止损） | ⏳ |
+| 第 1b 步 | 出站隧道客户端（混合帧 + 重连） | ✅ 16/16 通过 |
+| 第 2a 步 | relay 剪裁（fsdx）+ 注册码换取 | ⏳ 下一步 |
+| 第 2b/2c 步 | 设备管理 + 审计、硬化 | ⏳ |
+
+## 方案要点
+
+- **帧协议**：控制帧走 JSON 文本（可读），数据帧走二进制（省 ~33% 开销），可切 `json` 模式排查 → [06-隧道协议](docs/06-隧道协议.md)
+- **三层认证**：设备注册（一次性注册码）→ 隧道接入认证（长期密钥）→ 浏览器访问认证（relay 的 admin 登录）
+- **relay**：基于 [fsdx](https://github.com/easyx-dev/fsdx) 剪裁；Nitro 3 原生支持 WebSocket，无需引入新框架 → [07-relay-剪裁方案](docs/07-relay-剪裁方案.md)
 
 ## 核心机制（一句话）
 

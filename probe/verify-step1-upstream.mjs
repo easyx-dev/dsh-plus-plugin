@@ -1,14 +1,14 @@
 /**
  * Step 1a end-to-end check of the upstream forwarder against a real DSH.
  *
- * This drives `UpstreamForwarder` directly, with the tunnel WebSocket replaced
- * by an in-process frame sink. That isolates the half of the tunnel that can be
- * proven on one machine, and it exercises the two things step 0 could not:
+ * This drives `UpstreamForwarder` directly, with the tunnel transport replaced
+ * by in-process frame sinks. That isolates the forwarder from the tunnel client
+ * so a failure here points at forwarding rather than at framing.
  *
- *   1. a full HTTP request/response round trip through the forwarder, including
- *      the `Host` the forwarder replays (which must stay the public authority);
- *   2. a real WebSocket 101 upgrade on `/api/remote.mux`, the route whose
- *      absence leaves the GUI stuck on "connecting".
+ * Step 1b covers the same routes through the full tunnel client; this check
+ * stays because it exercises the forwarder's own semantics (Host replay,
+ * `set-cookie` flattening, upgrade handshake parsing) without any encoding in
+ * between.
  *
  * Usage: node probe/verify-step1-upstream.mjs <port> <launch-token>
  */
@@ -26,16 +26,27 @@ if (token === undefined || token === '') {
   process.exit(2)
 }
 
-const frames = []
-const forwarder = new UpstreamForwarder(port, (frame) => frames.push(frame), (message) =>
-  console.error(`[forwarder] ${message}`),
+/** Control frames emitted by the forwarder. */
+const controls = []
+/** Data chunks emitted by the forwarder, keyed by stream. */
+const dataChunks = new Map()
+
+const forwarder = new UpstreamForwarder(
+  port,
+  (frame) => controls.push(frame),
+  (kind, id, payload) => {
+    const existing = dataChunks.get(id) ?? []
+    existing.push({ kind, payload })
+    dataChunks.set(id, existing)
+  },
+  (message) => console.error(`[forwarder] ${message}`),
 )
 
-/** Wait until a predicate sees a matching frame. */
+/** Wait until a predicate sees a matching control frame. */
 async function waitFor(predicate, label, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const hit = frames.find(predicate)
+    const hit = controls.find(predicate)
     if (hit !== undefined) return hit
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
@@ -52,22 +63,25 @@ const check = (ok, label, detail = '') => {
   }
 }
 
+/** Stream ids are numeric and unique across the run. */
+let nextId = 1
+
 // ---------------------------------------------------------------------------
 // 1) Plain HTTP: GET / with the public authority as Host.
-//    DSH must answer with the unauthenticated 401 (no cookie yet), proving the
-//    request reached the real server with the replayed Host intact.
+//    DSH must answer 401 (no cookie yet), proving the request reached the real
+//    server with the replayed Host intact.
 // ---------------------------------------------------------------------------
 console.log('step1a: HTTP forwarding')
 {
-  const id = 'http-1'
-  forwarder.handle({
+  const id = nextId++
+  forwarder.handleControl({
     t: 'req',
     id,
     method: 'GET',
     path: '/',
     headers: { host: 'dev.example', 'user-agent': 'step1a' },
   })
-  forwarder.handle({ t: 'end', id })
+  forwarder.handleControl({ t: 'end', id })
 
   const res = await waitFor((f) => f.t === 'res' && f.id === id, 'HTTP response headers')
   check(res.status === 401, 'GET / without cookie is 401', `got ${String(res.status)}`)
@@ -82,15 +96,15 @@ console.log('step1a: HTTP forwarding')
 // ---------------------------------------------------------------------------
 console.log('step1a: /api forwarding through the trust fence')
 {
-  const id = 'http-2'
-  forwarder.handle({
+  const id = nextId++
+  forwarder.handleControl({
     t: 'req',
     id,
     method: 'GET',
     path: '/api',
     headers: { host: 'dev.example', 'user-agent': 'step1a' },
   })
-  forwarder.handle({ t: 'end', id })
+  forwarder.handleControl({ t: 'end', id })
 
   const res = await waitFor((f) => f.t === 'res' && f.id === id, '/api response headers')
   check(res.status === 401, '/api with trusted Host is 401', `got ${String(res.status)}`)
@@ -105,15 +119,15 @@ console.log('step1a: /api forwarding through the trust fence')
 console.log('step1a: token exchange through the forwarder')
 let cookie = ''
 {
-  const id = 'http-token'
-  forwarder.handle({
+  const id = nextId++
+  forwarder.handleControl({
     t: 'req',
     id,
     method: 'GET',
     path: `/?token=${encodeURIComponent(token)}`,
     headers: { host: 'dev.example', 'user-agent': 'step1a' },
   })
-  forwarder.handle({ t: 'end', id })
+  forwarder.handleControl({ t: 'end', id })
 
   const res = await waitFor((f) => f.t === 'res' && f.id === id, 'token response headers')
   check(res.status === 303, 'token exchange is a 303 redirect', `got ${String(res.status)}`)
@@ -139,8 +153,8 @@ let cookie = ''
 // ---------------------------------------------------------------------------
 console.log('step1a: WebSocket upgrade on /api/remote.mux')
 {
-  const id = 'ws-1'
-  forwarder.handle({
+  const id = nextId++
+  forwarder.handleControl({
     t: 'upgrade',
     id,
     path: '/api/remote.mux',
@@ -166,19 +180,22 @@ console.log('step1a: WebSocket upgrade on /api/remote.mux')
   )
   if (outcome.t === 'upgraded') {
     // A ping proves the socket is genuinely bidirectional, not merely that a
-    // 101 header was observed.
-    forwarder.handle({
-      t: 'frame',
-      id,
-      chunk: Buffer.from([0x89, 0x00]).toString('base64'), // empty ping
-    })
-    check(true, 'socket accepted outbound bytes after the upgrade')
-    forwarder.handle({ t: 'cancel', id, reason: 'step1a complete' })
+    // 101 header was observed: ping/pong is the cheapest thing DSH answers on
+    // a freshly upgraded mux socket.
+    forwarder.handleData({ kind: 'socket', id, payload: Buffer.from([0x89, 0x00]) })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const received = dataChunks.get(id) ?? []
+    check(
+      received.some((entry) => entry.kind === 'socket'),
+      'socket accepted outbound bytes after the upgrade',
+      `${String(received.length)} chunks back`,
+    )
+    forwarder.handleControl({ t: 'cancel', id, reason: 'step1a complete' })
     check(true, 'socket released on cancel')
   }
 }
 
-forwarder.dispose('step1a complete')
+forwarder.dispose()
 
 if (failures.length === 0) {
   console.log('step1a: PASS')
