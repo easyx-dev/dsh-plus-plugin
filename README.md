@@ -35,7 +35,9 @@ sh probe/verify-step1b-ws.sh       # 真实 TCP 握手、凭据载体、二进�
 sh probe/verify-step1b-plugin.sh   # 插件装配：真实 DSH + 真实 relay
 
 # 5) 第 2a 步端到端：插件 ↔ relay ↔ 浏览器（需先构建 ../dsh-plus-relay）
-sh probe/verify-step2a-e2e.sh
+sh probe/verify-step2a-e2e.sh      # 三层认证 + HTTP 经隧道
+sh probe/verify-step2a-enroll.sh   # 注册码换取设备密钥 + 重启复用
+sh probe/verify-step2a-mux.sh      # 浏览器 WebSocket 经隧道升级到真实 DSH
 
 # 6) 第 2b 步：设备管理安全语义（停用/吊销/立即断开/权限闸门）
 sh probe/verify-step2b-admin.sh
