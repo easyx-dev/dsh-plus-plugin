@@ -1,0 +1,9 @@
+# dsh-remote bundle patch layer.
+#
+# This bundle declares no rows of its own: the plugin is mounted by an explicit
+# `insert` row in the profile patch, so the operator controls its config in one
+# place (see docs/03-实施计划.md).
+#
+# Kept as an empty list, not comments only: an empty or comments-only patch file
+# is a boot error, while `[]` is the supported way to declare "no rows".
+[]

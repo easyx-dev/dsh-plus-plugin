@@ -1,0 +1,16 @@
+# Build output
+packages/*/lib/
+packages/*/node_modules/
+node_modules/
+
+# Probe scratch: isolated DSH homes, logs, and generated overlays
+probe/.scratch/
+probe/*.local.yml
+*.log
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
