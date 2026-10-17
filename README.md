@@ -49,6 +49,9 @@ sh probe/verify-step2c-hardening.sh
 
 # 8) 打包产物验证（files 字段漏列会导致「装了但加载不了」）
 sh probe/verify-package.sh
+
+# 9) 线协议同步（插件与 relay 各有一份 protocol.ts，必须同时改）
+sh probe/verify-protocol-sync.sh
 ```
 
 各脚本预期输出末尾均为 `... PASS`。
