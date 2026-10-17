@@ -8,6 +8,8 @@
 
 从 [docs/README.md](docs/README.md) 开始。全部设计依据与**实测证据**在 [docs/02-验证记录.md](docs/02-验证记录.md)。
 
+上线部署见 [docs/08-部署与生产配置.md](docs/08-部署与生产配置.md)（含公网验证清单与症状速查）。
+
 ## 目录结构
 
 ```
@@ -44,6 +46,9 @@ sh probe/verify-step2b-admin.sh
 
 # 7) 第 2c 步：硬化（强制 HTTPS/HSTS、Host 三态分类）
 sh probe/verify-step2c-hardening.sh
+
+# 8) 打包产物验证（files 字段漏列会导致「装了但加载不了」）
+sh probe/verify-package.sh
 ```
 
 各脚本预期输出末尾均为 `... PASS`。
