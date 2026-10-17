@@ -16,11 +16,9 @@ import {
   encodeDataFrame,
   encodeDataFrameJson,
   isBinaryData,
-  negotiateFraming,
   parseControlFrame,
   PROTOCOL_VERSION,
   SUPPORTED_FRAMINGS,
-  TUNNEL_SUBPROTOCOL,
   type ControlFrame,
   type DataKind,
   type Framing,
@@ -340,44 +338,4 @@ export class TunnelClient {
       this.report(`send failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-}
-
-/**
- * Choose the subprotocol array to offer during a WebSocket handshake.
- *
- * The credential rides in a second subprotocol token only when the caller
- * cannot set request headers (see docs/02 V9); otherwise it belongs in
- * `Authorization` and this returns the version token alone.
- *
- * @param deviceKey - the device credential, when subprotocol carriage is needed.
- * @returns the subprotocols to offer.
- */
-export function tunnelSubprotocols(deviceKey?: string): string[] {
-  if (deviceKey === undefined) return [TUNNEL_SUBPROTOCOL]
-  const encoded = Buffer.from(deviceKey, 'utf8')
-    .toString('base64')
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/u, '')
-  return [TUNNEL_SUBPROTOCOL, `auth.${encoded}`]
-}
-
-/**
- * Extract a device credential from an offered subprotocol list.
- *
- * Used by the relay side (and by tests) to implement the header-less fallback.
- *
- * @param protocols - subprotocol tokens from the handshake.
- * @returns the decoded credential, or `undefined` when none was offered.
- */
-export function deviceKeyFromSubprotocols(protocols: readonly string[]): string | undefined {
-  for (const token of protocols) {
-    if (!token.startsWith('auth.')) continue
-    const encoded = token.slice('auth.'.length)
-    if (encoded === '') continue
-    const padded = encoded.replaceAll('-', '+').replaceAll('_', '/')
-    const pad = padded.length % 4 === 0 ? '' : '='.repeat(4 - (padded.length % 4))
-    return Buffer.from(padded + pad, 'base64').toString('utf8')
-  }
-  return undefined
 }

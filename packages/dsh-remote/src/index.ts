@@ -1,19 +1,16 @@
 /**
- * dsh-plus · dsh-remote (step 0: skeleton + load verification)
+ * dsh-plus · dsh-remote — Host plugin entry.
  *
- * This file intentionally contains **no tunnel logic yet**. Its only job is to
- * prove, on a real DSH instance, that:
- *
- *   1. the package loads as a Host plugin and passes `engines.dsh` admission;
- *   2. `ctx.webServer.port` is readable from `apply()` (see docs/02 V1);
- *   3. an inbound request's `Host` header survives to the Host side unchanged.
+ * Exposes this machine's DSH listener through a self-hosted relay by dialing
+ * outbound. Nothing here handles authentication: the relay admits the browser,
+ * and DSH authenticates the forwarded requests itself, because the tunnel
+ * replays the original `Host` (docs/01-方案总览.md §3).
  *
  * Design rules carried in from docs/05-工程约定.md:
  *
- *   - Do NOT register application routes. Routes registered by a plugin are NOT
- *     covered by DSH's Host/Origin fence (docs/02 V3), so a plugin-owned route
- *     would be an unauthenticated entry point. The diagnostic route below is
- *     therefore opt-in and off by default.
+ *   - Do NOT register application routes. A route registered by a plugin is NOT
+ *     covered by DSH's Host/Origin fence (docs/02 V3), so it would be an
+ *     unauthenticated entry point. The diagnostic route below stays opt-in.
  *   - Never rewrite `Host`: the browser cookie is bound to the request
  *     authority, so rewriting it breaks authentication (docs/02 V5).
  */
@@ -24,6 +21,9 @@ import type { Context } from '@deepseek-ai/cordis'
 // `declare module '@deepseek-ai/cordis'` augmentation that adds `ctx.webServer`.
 // The import is erased at emit, so it adds no runtime dependency.
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
+import { SUPPORTED_FRAMINGS, type Framing } from './protocol.js'
+import { TunnelClient, type TunnelState } from './tunnel.js'
+import { dialTunnel, type CredentialCarrier } from './websocket.js'
 
 /** Plugin name as it appears in loader diagnostics. */
 export const name = 'dsh-remote'
@@ -31,26 +31,53 @@ export const name = 'dsh-remote'
 /**
  * Wait for the web server before activating.
  *
- * This injection is also what makes `ctx.webServer.port` readable inside
- * `apply()`: DSH binds the listener before providing the service, so a plugin
- * that injects `webServer` observes an already-bound port (docs/02 V1).
+ * This injection is what makes `ctx.webServer.port` readable inside `apply()`:
+ * DSH binds the listener before providing the service, so a plugin that injects
+ * `webServer` observes an already-bound port (docs/02 V1).
  */
 export const inject = ['webServer']
-
-/** How often the port fallback re-checks an unbound listener. */
-const PORT_POLL_INTERVAL_MS = 50
 
 /** How long the port fallback waits before giving up. */
 const PORT_POLL_TIMEOUT_MS = 10_000
 
+/** How often the port fallback re-checks an unbound listener. */
+const PORT_POLL_INTERVAL_MS = 50
+
+/** Framing preference when the operator names one explicitly. */
+const FRAMING_CHOICES = {
+  /** Prefer binary data frames (production). */
+  hybrid: ['hybrid'],
+  /** Force base64 JSON data frames so a packet capture stays readable. */
+  json: ['json'],
+  /** Offer both, most preferred first. */
+  auto: SUPPORTED_FRAMINGS,
+} as const satisfies Record<string, readonly Framing[]>
+
 export const Config = Schema.object({
-  /** Tunnel endpoint on the relay, e.g. `wss://relay.example.com/tunnel`. */
+  /** Tunnel endpoint on the relay, e.g. `wss://relay.example/tunnel`. */
   relayUrl: Schema.string().default(''),
   /** Public authority browsers use, e.g. `dev.example`. Must match `trustedHosts`. */
   publicHost: Schema.string().default(''),
+  /** The device credential issued by the relay. */
+  deviceKey: Schema.string().default(''),
+  /** Human-readable identity for the relay's logs (not used for authorization). */
+  deviceName: Schema.string().default(''),
   /**
-   * Diagnostic only. Registers a temporary unauthenticated `GET /dsh-remote-probe`
-   * route that echoes the observed `Host`/`Origin` headers.
+   * Data-frame encoding. `auto` offers both; `json` forces the readable form
+   * when capturing traffic (docs/06-隧道协议.md §3).
+   */
+  framing: Schema.union(['auto', 'hybrid', 'json']).default('auto'),
+  /**
+   * Where to present the credential in the handshake.
+   *
+   * `header` is the correct place but relies on an undici extension in Node's
+   * global `WebSocket` (docs/02 V9); `subprotocol` is the standards-only
+   * fallback the relay also accepts.
+   */
+  credentialCarrier: Schema.union(['header', 'subprotocol']).default('header'),
+  /**
+   * Diagnostic only. Registers a temporary unauthenticated
+   * `GET /dsh-remote-probe` route that echoes the observed `Host`/`Origin`.
    *
    * Leave this off: a plugin-owned route bypasses DSH's browser-trust fence
    * (docs/02 V3) and would expose an unauthenticated endpoint on the listener.
@@ -64,6 +91,22 @@ export type RemoteConfig = ReturnType<typeof Config>
 /** Write one diagnostic line to stderr, which the launcher surfaces verbatim. */
 function report(message: string): void {
   process.stderr.write(`[dsh-remote] ${message}\n`)
+}
+
+/** One short line describing a tunnel state, for the log. */
+function describeState(state: TunnelState): string {
+  switch (state.phase) {
+    case 'idle':
+      return 'idle'
+    case 'connecting':
+      return `connecting (attempt ${String(state.attempt)})`
+    case 'open':
+      return `open (framing=${state.framing})`
+    case 'backoff':
+      return `backoff (attempt ${String(state.attempt)}, retry in ${String(state.retryInMs)}ms)`
+    default:
+      return 'unknown'
+  }
 }
 
 /**
@@ -123,6 +166,33 @@ function registerDiagnosticRoute(ctx: Context): void {
 }
 
 /**
+ * Warn about configurations that will fail in ways that are hard to diagnose.
+ *
+ * @param config - the validated plugin configuration.
+ */
+function checkConfiguration(config: RemoteConfig): void {
+  if (config.publicHost === '') {
+    report(
+      'publicHost is not set; set it to the browser-facing authority and add that ' +
+        'same authority to connection.trustedHosts, otherwise /api answers 403',
+    )
+  }
+  if (config.deviceKey === '') {
+    report(
+      'deviceKey is not set; the relay will refuse the tunnel unless it accepts ' +
+        'unauthenticated devices (it should not)',
+    )
+  }
+  if (config.credentialCarrier === 'header') {
+    report(
+      'deviceKey travels in the Authorization header, which Node supports via an ' +
+        'undici extension (docs/02 V9); set credentialCarrier: subprotocol if the ' +
+        'handshake is refused without reaching the relay',
+    )
+  }
+}
+
+/**
  * Mount the plugin.
  *
  * @param ctx - plugin context carrying the injected services.
@@ -130,35 +200,66 @@ function registerDiagnosticRoute(ctx: Context): void {
  */
 export function apply(ctx: Context, config: RemoteConfig): void {
   report(
-    `step 0 loaded: host=${ctx.webServer.host} protocol=${ctx.webServer.protocol} ` +
+    `loaded: host=${ctx.webServer.host} protocol=${ctx.webServer.protocol} ` +
       `port=${String(ctx.webServer.port)}`,
   )
 
-  if (config.relayUrl === '') {
-    report('relayUrl is not configured; tunnel is not started (expected at step 0)')
-  } else {
-    report(`relayUrl configured as ${config.relayUrl}; tunnel implementation lands in step 1`)
-  }
-
-  if (config.publicHost === '') {
-    report('publicHost is not configured; set it to the browser-facing authority (must be in trustedHosts)')
-  } else {
-    report(`publicHost=${config.publicHost} (must appear in connection.trustedHosts, otherwise /api returns 403)`)
-  }
-
   if (config.diagnosticProbeRoute) registerDiagnosticRoute(ctx)
 
-  // Async verification is intentionally detached: `apply()` stays synchronous so
-  // plugin activation never blocks on a probe. Failures are reported, not thrown.
+  let client: TunnelClient | undefined
+  let stopped = false
+
+  // Port resolution is async, but `apply()` must stay synchronous so activation
+  // never blocks. Failures are reported rather than thrown.
+  //
+  // The port is reported even when the tunnel is not configured: an operator
+  // debugging "why is nothing connecting" needs to see what the plugin saw.
   resolvePort(ctx)
     .then((port) => {
+      if (stopped) return
       if (port === undefined) {
-        report('FAILED to observe webServer.port before the timeout')
+        report('FAILED to observe webServer.port before the timeout; tunnel not started')
         return
       }
-      report(`PORT READY: ${String(port)} — upstream target is http://127.0.0.1:${String(port)}`)
+      report(`upstream target is http://127.0.0.1:${String(port)}`)
+
+      if (config.relayUrl === '') {
+        report('relayUrl is not set; tunnel not started (plugin is inert)')
+        return
+      }
+
+      checkConfiguration(config)
+      report(
+        `dialing ${config.relayUrl} (framing=${config.framing}, carrier=${config.credentialCarrier})`,
+      )
+
+      client = new TunnelClient({
+        port,
+        dial: () =>
+          dialTunnel({
+            url: config.relayUrl,
+            framings: FRAMING_CHOICES[config.framing],
+            carrier: config.credentialCarrier as CredentialCarrier,
+            ...(config.deviceKey === '' ? {} : { deviceKey: config.deviceKey }),
+            ...(config.deviceName === '' ? {} : { device: config.deviceName }),
+          }),
+        offerFramings: FRAMING_CHOICES[config.framing],
+        ...(config.deviceName === '' ? {} : { device: config.deviceName }),
+        report,
+        onState: (state) => report(`tunnel ${describeState(state)}`),
+      })
+      client.start()
     })
     .catch((error: unknown) => {
-      report(`port resolution failed: ${error instanceof Error ? error.message : String(error)}`)
+      report(`startup failed: ${error instanceof Error ? error.message : String(error)}`)
     })
+
+  // The tunnel must not outlive the plugin's fiber.
+  ctx.effect(
+    () => () => {
+      stopped = true
+      client?.dispose()
+    },
+    'dsh-remote: tunnel lifetime',
+  )
 }

@@ -29,11 +29,13 @@ sh probe/verify-step0.sh
 # 3) 第 1a 步验证：HTTP 全链路 + token 兑换 + WS 101 升级
 sh probe/verify-step1-upstream.sh
 
-# 4) 第 1b 步验证：隧道客户端端到端（mock relay ↔ 插件 ↔ 真实 DSH，双 framing）
-sh probe/verify-step1b-tunnel.sh
+# 4) 第 1b 步验证（三层，共 47 项检查）
+sh probe/verify-step1b-tunnel.sh   # 帧编解码与流转（mock socket，双 framing）
+sh probe/verify-step1b-ws.sh       # 真实 TCP 握手、凭据载体、二进制完整性
+sh probe/verify-step1b-plugin.sh   # 插件装配：真实 DSH + 真实 relay
 ```
 
-预期输出末尾依次为 `verify-step0: PASS`、`step1a: PASS`、`step1b: PASS`。
+各脚本预期输出末尾均为 `... PASS`。
 
 ## 当前进度
 
@@ -41,7 +43,7 @@ sh probe/verify-step1b-tunnel.sh
 |---|---|---|
 | 第 0 步 | 骨架 + 装载/端口/Host 验证 | ✅ 6/6 通过 |
 | 第 1a 步 | 隧道核心（协议 + 上游转发，含 WS 升级） | ✅ 11/11 通过 |
-| 第 1b 步 | 出站隧道客户端（混合帧 + 重连） | ✅ 16/16 通过 |
+| 第 1b 步 | 出站隧道客户端（混合帧 + 真实 WS 传输 + 重连） | ✅ 47/47 通过（三层） |
 | 第 2a 步 | relay 剪裁（fsdx）+ 注册码换取 | ⏳ 下一步 |
 | 第 2b/2c 步 | 设备管理 + 审计、硬化 | ⏳ |
 

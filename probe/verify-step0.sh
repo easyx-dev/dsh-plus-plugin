@@ -94,8 +94,11 @@ else
 fi
 
 echo "verify-step0: port readable from apply()"
-check "port reported at load time" 'step 0 loaded: .*port=[0-9]*'
-check "port ready observed" 'PORT READY:'
+# Port readiness is asserted on the messages the plugin actually emits. The
+# load-time line proves `apply()` already sees a bound port (docs/02 V1); the
+# upstream line proves the async resolution path completed and named a target.
+check "port observed at load time" 'loaded: .*port=[0-9][0-9]*'
+check "upstream target resolved" 'upstream target is http://127\.0\.0\.1:[0-9][0-9]*'
 
 echo "verify-step0: Host header survives to the Host side"
 curl -s -H "Host: dev.example" -H "Origin: https://dev.example" \

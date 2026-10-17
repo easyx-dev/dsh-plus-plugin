@@ -438,3 +438,54 @@ export function negotiateFraming(
   }
   return undefined
 }
+
+// ---------------------------------------------------------------------------
+// Credential carriage during the handshake
+// ---------------------------------------------------------------------------
+
+/** base64url without padding, which is a legal RFC 7230 token. */
+function base64urlEncode(value: string): string {
+  return Buffer.from(value, 'utf8')
+    .toString('base64')
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/u, '')
+}
+
+/**
+ * Build the subprotocol list to offer during a handshake.
+ *
+ * The version token is always present (its proper purpose is negotiation). The
+ * credential is appended as a second token **only** when the caller cannot set
+ * request headers — see docs/02 V9: `headers` works on Node 24 through undici
+ * but is not standard, so the relay accepts either carriage.
+ *
+ * @param deviceKey - the credential, when subprotocol carriage is needed.
+ * @returns subprotocol tokens to offer.
+ */
+export function tunnelSubprotocols(deviceKey?: string): string[] {
+  if (deviceKey === undefined) return [TUNNEL_SUBPROTOCOL]
+  return [TUNNEL_SUBPROTOCOL, `${AUTH_SUBPROTOCOL_PREFIX}${base64urlEncode(deviceKey)}`]
+}
+
+/**
+ * Extract a device credential from an offered subprotocol list.
+ *
+ * @param protocols - subprotocol tokens from the handshake.
+ * @returns the decoded credential, or `undefined` when none was offered.
+ */
+export function deviceKeyFromSubprotocols(protocols: readonly string[]): string | undefined {
+  for (const token of protocols) {
+    if (!token.startsWith(AUTH_SUBPROTOCOL_PREFIX)) continue
+    const encoded = token.slice(AUTH_SUBPROTOCOL_PREFIX.length)
+    if (encoded === '') continue
+    const padded = encoded.replaceAll('-', '+').replaceAll('_', '/')
+    const pad = padded.length % 4 === 0 ? '' : '='.repeat(4 - (padded.length % 4))
+    try {
+      return Buffer.from(padded + pad, 'base64').toString('utf8')
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
