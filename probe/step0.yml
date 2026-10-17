@@ -1,11 +1,19 @@
 # Step 0 verification overlay — never touches ~/.dsh.
 #
+# The plugin entry is a patch-relative path: DSH resolves `./`/`../` inside
+# `insert` rows against this patch file (not the working directory), so this
+# overlay stays valid on any machine that clones the repository.
+# See docs/02-验证记录.md V7 and docs/05-工程约定.md §6.
+#
 # Usage:
 #   dsh --profile web --patch probe/step0.yml --dump-config
 #   DSH_HOME=/tmp/dsh-step0-home dsh --profile web --patch probe/step0.yml --no-open --port 0
+#
+# For an automated run (including fence assertions), use:
+#   sh probe/verify-step0.sh
 - insert:
     - id: dsh-remote
-      name: '/Users/lyy/code/project/dsh-super/dsh-plus/packages/dsh-remote/lib/index.js'
+      name: '../packages/dsh-remote/lib/index.js'
       config:
         relayUrl: ''
         publicHost: ''

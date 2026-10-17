@@ -12,6 +12,7 @@ set -eu
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 plugin_entry="$repo_root/packages/dsh-remote/lib/index.js"
 probe_home="${TMPDIR:-/tmp}/dsh-step0-home-$$"
+overlay="$probe_home/overlay.yml"
 out_log="$probe_home/out.log"
 err_log="$probe_home/err.log"
 port="${1:-0}"
@@ -22,7 +23,12 @@ if [ ! -f "$plugin_entry" ]; then
   exit 1
 fi
 
-cat > "$probe_home.yml" <<YAML
+# The probe HOME is isolated so this never reads or writes the operator's ~/.dsh.
+mkdir -p "$probe_home"
+
+# The entry is written as an absolute path because this generated overlay lives
+# inside the scratch HOME; probe/step0.yml shows the patch-relative form.
+cat > "$overlay" <<YAML
 - insert:
     - id: dsh-remote
       name: '$plugin_entry'
@@ -33,14 +39,18 @@ cat > "$probe_home.yml" <<YAML
     trustedHosts: ['dev.example']
 YAML
 
-# The probe HOME is isolated so this never reads or writes the operator's ~/.dsh.
-mkdir -p "$probe_home"
 echo "verify-step0: starting DSH with an isolated DSH_HOME=$probe_home"
 
-DSH_HOME="$probe_home" dsh --profile web --patch "$probe_home.yml" \
+DSH_HOME="$probe_home" dsh --profile web --patch "$overlay" \
   --no-open --port "$port" >"$out_log" 2>"$err_log" &
 dsh_pid=$!
-trap 'kill "$dsh_pid" 2>/dev/null || true' EXIT INT TERM
+# Stop the probe process and remove its scratch HOME on every exit path.
+cleanup() {
+  kill "$dsh_pid" 2>/dev/null || true
+  wait "$dsh_pid" 2>/dev/null || true
+  rm -rf "$probe_home"
+}
+trap cleanup EXIT INT TERM
 
 # Wait for the URL line, which the launcher prints once the listener is bound.
 waited=0
@@ -56,6 +66,7 @@ done
 
 if [ -z "$bound_port" ]; then
   echo "verify-step0: FAILED — no URL line within ${waited}s" >&2
+  # Report before cleanup removes the scratch HOME.
   head -20 "$err_log" >&2 || true
   exit 1
 fi
