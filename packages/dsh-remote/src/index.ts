@@ -22,6 +22,7 @@ import type { Context } from '@deepseek-ai/cordis'
 // The import is erased at emit, so it adds no runtime dependency.
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { SUPPORTED_FRAMINGS, type Framing } from './protocol.js'
+import { resolveDeviceCredential } from './enroll.js'
 import { TunnelClient, type TunnelState } from './tunnel.js'
 import { dialTunnel, type CredentialCarrier } from './websocket.js'
 
@@ -29,13 +30,14 @@ import { dialTunnel, type CredentialCarrier } from './websocket.js'
 export const name = 'dsh-remote'
 
 /**
- * Wait for the web server before activating.
+ * Wait for the web server before activating, and for the credential store so the
+ * device key can be read (or exchanged from an enroll code) before dialing.
  *
- * This injection is what makes `ctx.webServer.port` readable inside `apply()`:
- * DSH binds the listener before providing the service, so a plugin that injects
- * `webServer` observes an already-bound port (docs/02 V1).
+ * The `webServer` injection is also what makes `ctx.webServer.port` readable
+ * inside `apply()`: DSH binds the listener before providing the service, so a
+ * plugin that injects `webServer` observes an already-bound port (docs/02 V1).
  */
-export const inject = ['webServer']
+export const inject = ['webServer', 'credentials']
 
 /** How long the port fallback waits before giving up. */
 const PORT_POLL_TIMEOUT_MS = 10_000
@@ -58,8 +60,21 @@ export const Config = Schema.object({
   relayUrl: Schema.string().default(''),
   /** Public authority browsers use, e.g. `dev.example`. Must match `trustedHosts`. */
   publicHost: Schema.string().default(''),
-  /** The device credential issued by the relay. */
+  /**
+   * A device key pinned in configuration.
+   *
+   * Normally left empty: the key is obtained once from an `enrollCode` and then
+   * kept in DSH's credential store (docs/06-隧道协议.md §5). This field exists
+   * for environments where the credential store must not be written.
+   */
   deviceKey: Schema.string().default(''),
+  /**
+   * One-time enrollment code issued from the relay's admin page.
+   *
+   * Used only when no key is stored yet; after a successful exchange the code is
+   * spent and this value is ignored on later starts.
+   */
+  enrollCode: Schema.string().default(''),
   /** Human-readable identity for the relay's logs (not used for authorization). */
   deviceName: Schema.string().default(''),
   /**
@@ -135,6 +150,84 @@ async function resolvePort(ctx: Context): Promise<number | undefined> {
 }
 
 /**
+ * Resolve the device credential, then dial the relay and keep retrying.
+ *
+ * Split out of `apply()` so the async credential step does not make the plugin's
+ * activation async: `apply()` must return synchronously.
+ *
+ * @param ctx - plugin context carrying the credential store.
+ * @param config - validated plugin configuration.
+ * @param port - the resolved loopback port.
+ * @param publish - receives the started client so the caller can dispose it.
+ */
+async function resolveCredentialThenDial(
+  ctx: Context,
+  config: RemoteConfig,
+  port: number,
+  publish: (client: TunnelClient) => void,
+): Promise<void> {
+  // A key pinned in configuration bypasses the credential store entirely.
+  let deviceKey = config.deviceKey
+
+  if (deviceKey === '') {
+    const outcome = await resolveDeviceCredential(ctx, {
+      relayUrl: config.relayUrl,
+      enrollCode: config.enrollCode,
+      ...(config.deviceName === '' ? {} : { deviceName: config.deviceName }),
+    })
+
+    switch (outcome.kind) {
+      case 'existing':
+        report(`using the device key stored in the credential store (device ${outcome.deviceId})`)
+        deviceKey = outcome.deviceKey
+        break
+      case 'enrolled':
+        report(
+          `enrolled as device ${outcome.deviceId}; the key is now in DSH's credential ` +
+            'store, so enrollCode can be removed from configuration',
+        )
+        deviceKey = outcome.deviceKey
+        break
+      case 'none':
+        report(
+          'no device credential: set enrollCode (issued from the relay admin page) ' +
+            'or deviceKey; the relay will refuse the tunnel',
+        )
+        break
+      case 'failed':
+        // Report and keep going: the reconnect loop will retry the dial, and the
+        // relay's rejection is visible in its logs. Retrying the exchange here
+        // would spend an enroll code repeatedly on a transient network fault.
+        report(`enrollment failed: ${outcome.reason}`)
+        break
+    }
+  }
+
+  report(
+    `dialing ${config.relayUrl} (framing=${config.framing}, ` +
+      `carrier=${config.credentialCarrier}, credential=${deviceKey === '' ? 'none' : 'present'})`,
+  )
+
+  const client = new TunnelClient({
+    port,
+    dial: () =>
+      dialTunnel({
+        url: config.relayUrl,
+        framings: FRAMING_CHOICES[config.framing],
+        carrier: config.credentialCarrier as CredentialCarrier,
+        ...(deviceKey === '' ? {} : { deviceKey }),
+        ...(config.deviceName === '' ? {} : { device: config.deviceName }),
+      }),
+    offerFramings: FRAMING_CHOICES[config.framing],
+    ...(config.deviceName === '' ? {} : { device: config.deviceName }),
+    report,
+    onState: (state) => report(`tunnel ${describeState(state)}`),
+  })
+  publish(client)
+  client.start()
+}
+
+/**
  * Register the opt-in diagnostic route that echoes inbound request headers.
  *
  * @param ctx - plugin context carrying the `webServer` service.
@@ -175,12 +268,6 @@ function checkConfiguration(config: RemoteConfig): void {
     report(
       'publicHost is not set; set it to the browser-facing authority and add that ' +
         'same authority to connection.trustedHosts, otherwise /api answers 403',
-    )
-  }
-  if (config.deviceKey === '') {
-    report(
-      'deviceKey is not set; the relay will refuse the tunnel unless it accepts ' +
-        'unauthenticated devices (it should not)',
     )
   }
   if (config.credentialCarrier === 'header') {
@@ -229,26 +316,13 @@ export function apply(ctx: Context, config: RemoteConfig): void {
       }
 
       checkConfiguration(config)
-      report(
-        `dialing ${config.relayUrl} (framing=${config.framing}, carrier=${config.credentialCarrier})`,
-      )
 
-      client = new TunnelClient({
-        port,
-        dial: () =>
-          dialTunnel({
-            url: config.relayUrl,
-            framings: FRAMING_CHOICES[config.framing],
-            carrier: config.credentialCarrier as CredentialCarrier,
-            ...(config.deviceKey === '' ? {} : { deviceKey: config.deviceKey }),
-            ...(config.deviceName === '' ? {} : { device: config.deviceName }),
-          }),
-        offerFramings: FRAMING_CHOICES[config.framing],
-        ...(config.deviceName === '' ? {} : { device: config.deviceName }),
-        report,
-        onState: (state) => report(`tunnel ${describeState(state)}`),
+      // Resolve the device credential before dialing: a configured key wins,
+      // otherwise a stored one is used, otherwise the enroll code is exchanged
+      // once and the result is kept in DSH's credential store.
+      void resolveCredentialThenDial(ctx, config, port, (active) => {
+        client = active
       })
-      client.start()
     })
     .catch((error: unknown) => {
       report(`startup failed: ${error instanceof Error ? error.message : String(error)}`)
