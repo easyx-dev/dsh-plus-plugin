@@ -39,6 +39,9 @@ sh probe/verify-step2a-e2e.sh
 
 # 6) 第 2b 步：设备管理安全语义（停用/吊销/立即断开/权限闸门）
 sh probe/verify-step2b-admin.sh
+
+# 7) 第 2c 步：硬化（强制 HTTPS/HSTS、Host 三态分类）
+sh probe/verify-step2c-hardening.sh
 ```
 
 各脚本预期输出末尾均为 `... PASS`。
@@ -52,7 +55,7 @@ sh probe/verify-step2b-admin.sh
 | 第 1b 步 | 出站隧道客户端（混合帧 + 真实 WS 传输 + 重连） | ✅ 47/47 通过（三层） |
 | 第 2a 步 | relay 剪裁（fsdx）+ 注册码换取 + 三层认证 | ✅ 12/12 通过（端到端） |
 | 第 2b 步 | 设备管理（列表/停用/吊销/立即断开）+ 审计 | ✅ 20/20 通过 |
-| 第 2c 步 | 硬化（HTTPS/HSTS、CDN 放行 WS） | ⏳ 下一步 |
+| 第 2c 步 | 硬化（强制 HTTPS/HSTS、Host 三态分类） | ✅ 10/10 通过 |
 
 ## 方案要点
 
