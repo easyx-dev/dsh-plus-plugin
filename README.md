@@ -25,6 +25,9 @@ probe/                     非破坏性验证脚本与 overlay
 npm --prefix packages/dsh-remote install
 npm --prefix packages/dsh-remote run build
 
+# 静态检查：脚本自身的低级错误
+sh probe/verify-shell-ports.sh    # $var 后紧跟多字节字符会被 bash 吸进变量名
+
 # 2) 第 0 步验证：装载 / 端口 / Host（隔离 DSH_HOME，不触碰 ~/.dsh）
 sh probe/verify-step0.sh
 
@@ -52,6 +55,9 @@ sh probe/verify-package.sh
 
 # 9) 线协议同步（插件与 relay 各有一份 protocol.ts，必须同时改）
 sh probe/verify-protocol-sync.sh
+
+# 10) 部署形态：装进 profile 目录后按包名装载（生产的实际形态）
+sh probe/verify-deploy-byname.sh
 ```
 
 各脚本预期输出末尾均为 `... PASS`。
