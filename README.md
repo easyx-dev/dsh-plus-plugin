@@ -1,8 +1,14 @@
-# dsh-plus
+# dsh-plus-plugin
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）开发的**私人专用公网访问插件**：把不在身边的机器/服务器上的 DSH，通过自建 relay 暴露到公网，让你能从任意浏览器远程操控它。
 
 > ⚠️ **先读这里**：隧道打通 = 目标机上的任意命令执行权（DSH 当前只有 owner 一种身份）。这不是缺陷，是本方案的既定前提。详见 [docs/04-风险与运维.md](docs/04-风险与运维.md)。
+
+> 📌 **本仓库只是方案的一半**：公网侧的 relay（隧道服务端 + 管理端）是同级目录的独立仓库 [`../dsh-plus-relay`](../dsh-plus-relay)。两者由伞仓库 `dsh-super` 组织，跨仓库的现状核对与文档漂移清单在其 `docs/` 下。
+
+> 📦 **本仓库只代表一个插件**：插件名 `dsh-plus`，发布包 `@easyx/dsh-plus`。仓库根目录的
+> `dsh-plus/` 是插件主入口（唯一发布目标）；隧道与 Git 面板是它内部的两个同级模块
+> `@dsh-plus/remote`、`@dsh-plus/git-diff`（`private: true`，构建时内联进主包）。
 
 ## 文档
 
@@ -10,57 +16,54 @@
 
 上线部署见 [docs/08-部署与生产配置.md](docs/08-部署与生产配置.md)（含公网验证清单与症状速查）。
 
+> ⚠️ **历史结论曾被推翻**：[docs/06](docs/06-隧道协议.md) §7 与 [docs/07](docs/07-relay-剪裁方案.md) §6 早期写的「必须独立域名 + Host 路由、不能用路径前缀」**与实际实现不符**。实际是**单域名 + `/dsh_relay` 路径前缀**（DSH 占根，relay 管理端让路）。相关章节已就地修正；阅读旧提交或旧引用时**以代码为准**。完整漂移清单见 `dsh-super/docs/04-文档漂移与修正.md`。
+
 ## 目录结构
 
 ```
-docs/                      方案、验证证据、实施计划、风险、工程约定、隧道协议
-packages/dsh-remote/       插件包（TS）：协议 + 上游转发
-probe/                     非破坏性验证脚本与 overlay
+docs/                      方案、验证证据、实施计划、风险、工程约定、隧道协议、relay 方案、部署
+dsh-plus/                  ★ 插件主入口 / 唯一发布包（@easyx/dsh-plus）
+  src/index.ts             宿主编排入口：合并 Config、装配两个模块
+  src/client/index.tsx     唯一浏览器入口：装配两个模块的 client
+  scripts/build.mjs        esbuild：宿主单文件 bundle + 浏览器单文件 bundle
+  dist/                    构建产物（gitignore）：index.js + client.js
+  cordis.patch.yml         bundle patch（[]，由 profile patch 显式挂载）
+packages/
+  remote/                  私有模块：隧道 + Relay 设置页（源码 src/，测试产物 dist/）
+  git-diff/                私有模块：Git 改动树 / 历史 / 对比（同上）
+test/                      Vitest 测试：unit（纯逻辑）+ integration（真实 DSH / relay）
+package.json               根 workspace（npm workspaces；构建/打包/测试脚本）
+tsconfig.{base,host,client,test}.json
+vitest.config.ts
 ```
+
+源码全部在 `src/`（宿主 + `src/client/`），构建产物统一在各自包的 `dist/`，不再与源码同级。
+模块的 `dist/` 只服务测试与类型检查，**不进 tarball**；发布形态是 `dsh-plus/dist/index.js` +
+`dsh-plus/dist/client.js`。
 
 ## 快速开始
 
 ```bash
-# 1) 构建插件
-npm --prefix packages/dsh-remote install
-npm --prefix packages/dsh-remote run build
+# 安装、类型检查（源码 + 测试）、构建
+npm install
+npm run typecheck
+npm run build
 
-# 静态检查：脚本自身的低级错误
-sh probe/verify-shell-ports.sh    # $var 后紧跟多字节字符会被 bash 吸进变量名
+# 生成可发布的 tarball（dist/easyx-dsh-plus-<version>.tgz）
+npm run pack
 
-# 2) 第 0 步验证：装载 / 端口 / Host（隔离 DSH_HOME，不触碰 ~/.dsh）
-sh probe/verify-step0.sh
-
-# 3) 第 1a 步验证：HTTP 全链路 + token 兑换 + WS 101 升级
-sh probe/verify-step1-upstream.sh
-
-# 4) 第 1b 步验证（三层，共 47 项检查）
-sh probe/verify-step1b-tunnel.sh   # 帧编解码与流转（mock socket，双 framing）
-sh probe/verify-step1b-ws.sh       # 真实 TCP 握手、凭据载体、二进制完整性
-sh probe/verify-step1b-plugin.sh   # 插件装配：真实 DSH + 真实 relay
-
-# 5) 第 2a 步端到端：插件 ↔ relay ↔ 浏览器（需先构建 ../dsh-plus-relay）
-sh probe/verify-step2a-e2e.sh      # 三层认证 + HTTP 经隧道
-sh probe/verify-step2a-enroll.sh   # 注册码换取设备密钥 + 重启复用
-sh probe/verify-step2a-mux.sh      # 浏览器 WebSocket 经隧道升级到真实 DSH
-
-# 6) 第 2b 步：设备管理安全语义（停用/吊销/立即断开/权限闸门）
-sh probe/verify-step2b-admin.sh
-
-# 7) 第 2c 步：硬化（强制 HTTPS/HSTS、Host 三态分类）
-sh probe/verify-step2c-hardening.sh
-
-# 8) 打包产物验证（files 字段漏列会导致「装了但加载不了」）
-sh probe/verify-package.sh
-
-# 9) 线协议同步（插件与 relay 各有一份 protocol.ts，必须同时改）
-sh probe/verify-protocol-sync.sh
-
-# 10) 部署形态：装进 profile 目录后按包名装载（生产的实际形态）
-sh probe/verify-deploy-byname.sh
+# 测试：unit 快；integration 会构建并起真实 DSH（relay 未构建时相关用例自动跳过）
+npm test
+npm run test:unit          # 只跑纯逻辑
+npm run test:integration   # 只跑进程级集成
+npm run test:e2e           # Playwright 浏览器冒烟（需要本机 Chrome + dsh）
+npm run test:watch         # 开发时监听
 ```
 
-各脚本预期输出末尾均为 `... PASS`。
+测试文件与覆盖见 [docs/05-工程约定.md](docs/05-工程约定.md) §6 与 `test/` 目录；
+集成测试使用隔离的 `DSH_HOME`、临时 SQLite 与临时 git 仓库，不触碰 `~/.dsh`。
+浏览器冒烟用系统 Chrome（`PLAYWRIGHT_CHANNEL=chromium` 可改用 Playwright 自带浏览器），验证 boot graph、
+bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/workflows/ci.yml) 分 `test` / `e2e` 两个 job。
 
 ## 当前进度
 
@@ -69,20 +72,78 @@ sh probe/verify-deploy-byname.sh
 | 第 0 步 | 骨架 + 装载/端口/Host 验证 | ✅ 6/6 通过 |
 | 第 1a 步 | 隧道核心（协议 + 上游转发，含 WS 升级） | ✅ 11/11 通过 |
 | 第 1b 步 | 出站隧道客户端（混合帧 + 真实 WS 传输 + 重连） | ✅ 47/47 通过（三层） |
-| 第 2a 步 | relay 剪裁（fsdx）+ 注册码换取 + 三层认证 | ✅ 12/12 通过（端到端） |
+| 第 2a 步 | relay 剪裁（fsdx）+ 客户端账号授权绑定 + 三层认证 | ✅ 端到端通过（注册码通道已于 2026-10-31 删除） |
 | 第 2b 步 | 设备管理（列表/停用/吊销/立即断开）+ 审计 | ✅ 20/20 通过 |
-| 第 2c 步 | 硬化（强制 HTTPS/HSTS、Host 三态分类） | ✅ 10/10 通过 |
+| 第 2c 步 | 硬化（强制 HTTPS/HSTS、路径分类） | ✅ 10/10 通过 |
+| 第 3 步 | 客户端半边的设置页 UI（点登录 → relay 客户端账号授权） | ✅ 代码完成，实测可挂载 |
+| 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ✅ 代码完成，`git-panel` 测试全通 |
+
+> 进度数字是各阶段测试的检查项。第 2b/2c 步的**代码**已完成并实测通过；其中 2b 的「设备管理页」在 relay 仓。
+
+### 第 4 步：工作台 Git（右栏标签）
+
+DSH 里没有「工作台」容器，所以 Git 做成了**右侧面板的一个标签**（右栏「+」→ 代码改动）：
+左列表选、右侧看 diff，窄到 420px 以下改为上下堆叠。
+
+| 能力 | 说明 |
+|---|---|
+| 改动树 | `git status` 四桶 → 已暂存 / 未暂存两组 + 子模块节点，按目录折叠成树，带增删数与状态字母 |
+| 历史 | `git log` 分页；提交行同样是**下拉展开**（就地看提交信息与变更文件，不做列表↔详情切换） |
+| diff | **面板里不画**：点文件在右栏**开一个对比标签页**，样式与操作对齐 DSH 自带对比页（单栏/并排、双行号、换行开关、词法高亮、并排双栏同步滚动） |
+| 子模块 | 树里的**下拉展开**（不是导航跳转），展开后缩进显示该仓库自己的改动；分开显示「指针已更新」与「有未提交改动」 |
+| 页头控件 | 产品同款 split-button pill：改动/历史两段一个 pill，刷新一个 pill；标签页名「代码改动」、图标与指南同一份 artwork |
+
+三条「别重造」：**一次对比就是一个标签页**（DSH 本来就是这么看改动的；地址带整份身份，
+同一文件永远是同一页）；**对比页照 DSH 自带对比页对齐**——注意 DSH 的 `DiffBlock` 是工具
+卡片那种内联折叠 diff，右栏整文件对比是 `ui-deliverables` 的内部件 `FileDiff`，不在平台
+模块表里，所以只能照它的几何与配色做（3.5em 行号槽、22px 行高、
+`--dsw-alias-file-diff-*`、并排双栏同步滚动）；**改动树照抄工作区文件树的样式与图元**
+（同一列两棵树该像同一个产品），指南图标也按其余三项的规格画成 36×36 自配色 artwork。
+
+设计上最值得记住的一条：**端点走 `ctx.connection.fetch`（`/api/git.*`），不走
+`ctx.webServer.register`**。后者是 `docs/02` V3 那条不受栅栏保护的路径；前者挂在
+`/api` 共享通道下，先过 Host/Origin 与浏览器认证，且只认 owner（实测证据 V10）。
+
+浏览器半边已从手写 `createElement` 改为 **TSX + esbuild**（一个发布包只能有一个
+`./client` 出口，所以第 3 步的设置页与 Git 面板在同一份 bundle 里）。模块的
+`./client` 只是打包 seam，不是 DSH 的 client 出口；构建命令是仓库根目录的
+`npm run build`。
+
+### 第 3 步：设置页 UI 与热更新
+
+插件现在自带**浏览器半边**（`client.js`），在 DSH 的
+**设置 → 「Relay 中继」** 里提供接入入口：填 relay 域名 → 点「登录」→ 打开授权页 →
+用 relay **客户端账号**登录并确认 → 设备密钥由**宿主进程**落库，浏览器始终接触不到密钥。
+绑定成功后插件**立即重拨**（不用重启 DSH），面板里能看到隧道状态；「解除绑定」只清本机凭据。
+
+这是设备接入的**唯一通道**（`bind.ts` + `client.js`）：管理端「签发注册码」那条旁路
+已于 2026-10-31 整体删除，设备因此必然归属某个客户端账号。
+
+> ⚠️ **装了包不等于看得到 UI。** 本 bundle 的 `cordis.patch.yml` 是 `[]`，
+> 不会自己产生 Loader 行；必须在 **profile 的 patch 层**显式 `insert`。
+> 否则宿主可能正常加载，但客户端半边永远进不了 `window.__DSH_BOOT__`，
+> 界面里什么都不会出现——**此时重启无效**，因为读的是同一份空配置。
+> 完整步骤见 [08-部署与生产配置 §3.2](docs/08-部署与生产配置.md)。
+
+**热更新**：改 patch 层约 3 秒生效、改 `dsh-plus/dist/client.js` 约 1–2 秒生效，**都不需要重启**；
+改宿主 bundle 默认不重载，需在 patch 层给 `hmr` 配 `root` 指向 `dsh-plus` 包目录
+（见 docs/08 §3.2）。模块源码改动后必须重新 `npm run build` 才会进入 bundle。
 
 ## 方案要点
 
 - **帧协议**：控制帧走 JSON 文本（可读），数据帧走二进制（省 ~33% 开销），可切 `json` 模式排查 → [06-隧道协议](docs/06-隧道协议.md)
-- **三层认证**：设备注册（一次性注册码）→ 隧道接入认证（长期密钥）→ 浏览器访问认证（relay 的 admin 登录）
+- **三层认证**：客户端账号登录 + 一次性设备码绑定 → 隧道接入认证（长期密钥）→ 浏览器访问认证（relay 登录）
 - **relay**：基于 [fsdx](https://github.com/easyx-dev/fsdx) 剪裁；Nitro 3 原生支持 WebSocket，无需引入新框架 → [07-relay-剪裁方案](docs/07-relay-剪裁方案.md)
+- **单域名**：DSH 占根路径（它的 `/api/*` 写死在编译产物里），relay 管理端退到 `/dsh_relay`
 
 ## 核心机制（一句话）
 
-隧道只转发字节，**认证完全复用 DSH 原生链**：公网域名写进 `trustedHosts` + 原样透传 `Host` 头，DSH 的 token → cookie → `/api` 认证就整条自动工作，插件无需任何认证代码。
+隧道只转发字节，**认证完全复用 DSH 原生链**：公网 authority 写进 `trustedHosts` + 原样透传 `Host` 头，DSH 的 token → cookie → `/api` 认证就整条自动工作，插件无需任何认证代码。
+
+> 单域名部署下，「公网 authority」与「relay 自己的域名」是同一个。
 
 ## 关于私有性
 
-「私人专属」靠**分发控制**实现，不靠代码。DSH 插件在宿主机进程内运行、**无沙箱**，安装即完全信任。因此**不要**把这个包发布到公共 registry。
+「私人专属」靠**分发控制**实现，不靠代码。DSH 插件在宿主机进程内运行、**无沙箱**，安装即完全信任。
+发布使用 `@easyx/dsh-plus` scope；不要改成公共无 scope 名（`dsh-plus` 已被他人占用），也不要把
+设备密钥、profile 配置或日志一起提交/发布。

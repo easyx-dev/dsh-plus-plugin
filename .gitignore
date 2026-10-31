@@ -1,11 +1,19 @@
-# Build output
-packages/*/lib/
+# Build output goes to each package's dist/ (never next to source):
+#   - dsh-plus/dist/index.js + dsh-plus/dist/client.js are what npm pack publishes
+#   - packages/*/dist/ only serve the test suite
+# A deployment must build before installing (docs/08).
+dist/
+dsh-plus/dist/
+packages/*/dist/
+dsh-plus/node_modules/
 packages/*/node_modules/
 node_modules/
 
-# Probe scratch: isolated DSH homes, logs, and generated overlays
-probe/.scratch/
-probe/*.local.yml
+# Playwright state/artifacts and logs
+test/e2e/.state.json
+test-results/
+playwright-report/
+blob-report/
 *.log
 
 # macOS

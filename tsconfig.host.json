@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["dsh-plus/src/**/*.ts", "packages/*/src/**/*.ts"],
+  "exclude": ["dsh-plus/src/client/**", "packages/*/src/client/**"]
+}
