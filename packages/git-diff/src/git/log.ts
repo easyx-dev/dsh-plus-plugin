@@ -13,7 +13,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { GitCommitDetail, GitCommitSummary, GitFileChange, GitFileStatus, GitLogPayload, GitShowPayload } from './types.js'
-import { runGit } from './run.js'
+import { NO_EXTERNAL_DIFF, runGit } from './run.js'
 
 /** Commits one page carries unless the caller asks for fewer. */
 export const LOG_PAGE_SIZE = 100
@@ -108,6 +108,12 @@ export async function readLog(
     if (result.stderr.includes('does not have any commits yet')) return { commits: [], hasMore: false }
     throw new Error(`git log failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
   }
+  // The collected tail has lost its head, i.e. the newest commits. Parsing it
+  // would answer with older commits than the caller asked for and compute
+  // `hasMore` from the wrong end of the history.
+  if (result.truncated) {
+    throw new Error('git log output exceeded the output limit; refusing to return a partial page')
+  }
   const records = parseCommitRecords(result.stdout)
   return { commits: records.slice(0, page), hasMore: records.length > page }
 }
@@ -171,11 +177,23 @@ export async function readCommit(
   timeoutMs: number,
 ): Promise<GitShowPayload> {
   const [meta, names] = await Promise.all([
-    runGit(ctx, executable, ['show', '--no-patch', SHOW_FORMAT, '-z', ref], { cwd: root, signal, timeoutMs }),
-    runGit(ctx, executable, ['show', '--name-status', '-z', '--format=', ref], { cwd: root, signal, timeoutMs }),
+    runGit(ctx, executable, ['show', ...NO_EXTERNAL_DIFF, '--no-patch', SHOW_FORMAT, '-z', ref], { cwd: root, signal, timeoutMs }),
+    runGit(ctx, executable, ['show', ...NO_EXTERNAL_DIFF, '--name-status', '-z', '--format=', ref], { cwd: root, signal, timeoutMs }),
   ])
   if (meta.exitCode !== 0) {
     throw new Error(`unknown revision: ${ref}`)
+  }
+  // `show <ref>` prints the commit header before the file list, so truncation
+  // can leave either read without its head. A partial file list is not "this
+  // commit changed fewer files".
+  if (meta.truncated) {
+    throw new Error('git show output exceeded the output limit; refusing to return a partial commit')
+  }
+  if (names.exitCode !== 0) {
+    throw new Error(`git show --name-status failed: ${names.stderr.trim().split('\n')[0] ?? ''}`)
+  }
+  if (names.truncated) {
+    throw new Error('git show --name-status output exceeded the output limit; refusing to return a partial file list')
   }
 
   // The body can contain the field separator, so the last two fields are split

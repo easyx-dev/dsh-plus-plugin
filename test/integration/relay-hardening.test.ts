@@ -46,7 +46,10 @@ describe.skipIf(!relayAvailable())('relay transport hardening (step 2c)', () => 
 
     check((await req(adminHost, 'https', '/')).status === 200, 'relay 门户首页可访问')
     check((await req(unknownHost, 'https', '/admin/login')).status === 200, '任何 Host 都能到达管理端登录页')
-    check((await req(unknownHost, 'https', '/dsh_relay/')).status === 301, '旧前缀 301 到根')
+    // 兼容层已随单域名模型删除：旧前缀现在与任何未知路径同待遇——404。
+    // （带尾斜杠时只会命中 TanStack 通用的「去掉尾斜杠」307，那对 /nope/ 也一样。）
+    check((await req(unknownHost, 'https', '/dsh_relay')).status === 404, '旧前缀已删除（404）')
+    check((await req(unknownHost, 'https', '/dsh_relay/health')).status === 404, '旧前缀下的路径同样 404')
     check((await req(tunnelHost, 'https', '/d/' + deviceId + '/')).status === 302, '未登录访问设备路径被重定向到登录')
 
     check((await req(tunnelHost, 'https', '/d/' + deviceId + '/', true)).status === 503, '已注册但离线得到 503')

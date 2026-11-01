@@ -6,11 +6,18 @@
  * panel calls these local routes, and they do the relay-facing work and persist
  * the result.
  *
- * They are registered under `/dsh-plus/*`, which sits **outside** DSH's
- * Host/Origin API fence (that fence only guards `/api`) — the same property the
- * diagnostic probe relies on. Consequently these routes must not expose
- * sensitive data on their own: `state` returns only whether a key exists, the
- * configured relay URL, and the tunnel's connection phase — never the key itself.
+ * They are registered under `/dsh-plus/*` via `ctx.webServer.register`, which
+ * sits **outside** DSH's `/api` fence: the web server matches by path only and
+ * never calls `connection.admit()`. That is dangerous for a route with side
+ * effects, so every handler re-applies the same fence itself through
+ * `ctx.connection.requestRejection()` — Host trust (loopback / `trustedHosts`),
+ * `Sec-Fetch-Site` and same-authority `Origin` — and requires the caller to hold
+ * the browser session cookie.
+ *
+ * Without that guard a page the operator merely *visits* can reach these routes
+ * (a DNS-rebinding host resolves to 127.0.0.1 while `Host` still names the
+ * attacker), which is enough to point the tunnel at an attacker's relay and hand
+ * it this machine's launch token.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -18,6 +25,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { pollBind, relayHttpBase, startBind } from './bind.js'
 import { readDeviceCredential, readStoredRelayUrl, storeDeviceCredential, clearDeviceCredential } from './enroll.js'
 import type { TunnelState } from './tunnel.js'
+
+/** Upper bound for a settings request body; the panel only sends a URL and a code. */
+const MAX_BODY_BYTES = 64 * 1024
 
 /** Paths served to the settings panel. */
 const STATE_PATH = '/dsh-plus/state'
@@ -53,25 +63,87 @@ function sendJson(res: ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value))
 }
 
-/** Read and parse a JSON request body, tolerating an empty body. */
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+/** A refused body carries the status the caller must answer with. */
+type BodyResult =
+  | { readonly ok: true; readonly body: Record<string, unknown> }
+  | { readonly ok: false; readonly status: 413 | 415 }
+
+/**
+ * Read and parse a JSON request body, tolerating an empty body.
+ *
+ * Two bounds are enforced here rather than upstream because these routes bypass
+ * the Connection carrier: a body larger than {@link MAX_BODY_BYTES} is refused
+ * (an unauthenticated caller would otherwise be able to buffer unbounded
+ * memory), and a body declared as anything other than JSON is refused so a
+ * cross-site simple request (`text/plain`, no preflight) cannot reach the
+ * handlers even if the fence were misconfigured.
+ *
+ * @param req - the incoming request.
+ * @returns the parsed object, or the status to reject it with.
+ */
+async function readJsonBody(req: IncomingMessage): Promise<BodyResult> {
+  const declared = (req.headers['content-type'] ?? '').split(';', 1)[0] ?? ''
+  const type = declared.trim().toLowerCase()
+  if (type !== '' && type !== 'application/json') {
+    // 先把请求体读掉再回绝，避免连接因未消费的 body 被重置。
+    req.resume()
+    return { ok: false, status: 415 }
+  }
+
   const chunks: Buffer[] = []
+  let size = 0
+  let overflowed = false
   await new Promise<void>((resolve) => {
     req.on('data', (chunk: Buffer | string) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      if (overflowed) return
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += bytes.byteLength
+      if (size > MAX_BODY_BYTES) {
+        overflowed = true
+        chunks.length = 0
+        return
+      }
+      chunks.push(bytes)
     })
     req.on('end', () => {
       resolve()
     })
   })
+  if (overflowed) return { ok: false, status: 413 }
+
   const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (raw === '') return {}
+  if (raw === '') return { ok: true, body: {} }
   try {
     const parsed: unknown = JSON.parse(raw)
-    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+    return {
+      ok: true,
+      body: parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+    }
   } catch {
-    return {}
+    return { ok: true, body: {} }
   }
+}
+
+/**
+ * Apply DSH's own Host/Origin fence plus browser authentication to one request.
+ *
+ * These routes live under `/dsh-plus/*` and are therefore not covered by the
+ * `/api` carrier, but the operator's browser is already authenticated for the
+ * GUI itself — so requiring the same admission costs nothing and closes the
+ * cross-site hole described at the top of this file.
+ *
+ * @param ctx - plugin context carrying the `connection` service.
+ * @param req - the incoming request (its headers carry Host/Origin/Cookie).
+ * @param res - response used to report the refusal.
+ * @returns whether the handler may proceed.
+ */
+function fence(ctx: Context, req: IncomingMessage, res: ServerResponse): boolean {
+  const rejection = ctx.connection.requestRejection({ headers: req.headers })
+  if (rejection === undefined) return true
+  sendJson(res, rejection, {
+    error: rejection === 403 ? 'untrusted_authority' : 'unauthorized',
+  })
+  return false
 }
 
 /** Read a string field, or undefined when absent/blank/not a string. */
@@ -88,8 +160,13 @@ export interface SettingsRouteDeps {
   readonly currentRelayUrl: () => string
   /** Reads the tunnel client's current state, when one is running. */
   readonly currentState: () => { state: TunnelState | undefined; deniedReason: string | undefined }
-  /** Reconnects immediately (used right after a key is bound). */
-  readonly kick: () => void
+  /**
+   * Reconnects immediately, or starts the tunnel when one is not running yet.
+   *
+   * Used right after a key is bound: on a fresh deployment activation found no
+   * relay URL and therefore never created a client.
+   */
+  readonly kick: () => void | Promise<void>
   /** Drops the running tunnel (used when the operator unbinds). */
   readonly disconnect: () => void
   /** Display name reported to the relay, so the approval page is recognisable. */
@@ -121,7 +198,8 @@ export function registerSettingsRoutes(
   // Current configuration, for the panel to render on open. Deliberately
   // reports only whether a device key is stored — never the key, and never any
   // relay-side credential (there is none on this side).
-  register(STATE_PATH, async (_req, res) => {
+  register(STATE_PATH, async (req, res) => {
+    if (!fence(ctx, req, res)) return
     const stored = await readDeviceCredential(ctx)
     // 配置里没写 relayUrl 时回退到凭据库里记下的那个：用户可能只用设置页绑定过，
     // 面板重开时必须还能看到「连的是哪个 relay」，否则会以为配置丢了。
@@ -139,12 +217,19 @@ export function registerSettingsRoutes(
   })
 
   register(BIND_START_PATH, async (req, res) => {
+    if (!fence(ctx, req, res)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'method_not_allowed' })
       return
     }
-    const body = await readJsonBody(req)
-    const relayUrl = stringField(body, 'relayUrl')
+    const parsed = await readJsonBody(req)
+    if (!parsed.ok) {
+      sendJson(res, parsed.status, {
+        error: parsed.status === 413 ? 'body_too_large' : 'unsupported_media_type',
+      })
+      return
+    }
+    const relayUrl = stringField(parsed.body, 'relayUrl')
     if (relayUrl === undefined) {
       sendJson(res, 400, { error: 'missing_relay_url' })
       return
@@ -166,13 +251,20 @@ export function registerSettingsRoutes(
   })
 
   register(BIND_POLL_PATH, async (req, res) => {
+    if (!fence(ctx, req, res)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'method_not_allowed' })
       return
     }
-    const body = await readJsonBody(req)
-    const relayUrl = stringField(body, 'relayUrl')
-    const code = stringField(body, 'code')
+    const parsed = await readJsonBody(req)
+    if (!parsed.ok) {
+      sendJson(res, parsed.status, {
+        error: parsed.status === 413 ? 'body_too_large' : 'unsupported_media_type',
+      })
+      return
+    }
+    const relayUrl = stringField(parsed.body, 'relayUrl')
+    const code = stringField(parsed.body, 'code')
     if (relayUrl === undefined || code === undefined) {
       sendJson(res, 400, { error: 'missing_parameters' })
       return
@@ -187,8 +279,15 @@ export function registerSettingsRoutes(
         await storeDeviceCredential(ctx, result.deviceId, result.deviceKey, relayUrl)
         report(`bound to device ${result.deviceId}; the key is now in DSH's credential store`)
         // 绑定成功立刻重拨：否则要等下一次退避重试（最长 30s），
-        // 用户点完授权会觉得「什么都没发生」。
-        deps.kick()
+        // 用户点完授权会觉得「什么都没发生」。首次绑定时隧道客户端还没创建，
+        // kick 会在这一步把它拉起来。
+        // 启动失败不应把「已成功写入密钥」的绑定报成失败，只记诊断。
+        try {
+          await deps.kick()
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          report(`tunnel start after binding failed: ${message}`)
+        }
       }
       // Respond without the key even on approval — the host owns it.
       sendJson(res, 200, { state: result.state })
@@ -202,6 +301,7 @@ export function registerSettingsRoutes(
   // 解除绑定：只清本机凭据并停隧道。relay 上的设备记录与归属不动——
   // 「本机不再拨号」与「relay 吊销设备」是两件事，后者在 relay 管理端做。
   register(UNBIND_PATH, async (req, res) => {
+    if (!fence(ctx, req, res)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'method_not_allowed' })
       return
@@ -219,7 +319,7 @@ export function registerSettingsRoutes(
   })
 
   report(
-    'WARNING settings routes are served outside the DSH Host/Origin fence ' +
-      '(/dsh-plus/*); they expose binding state only, never a device key',
+    'settings routes are registered outside the /api carrier and re-apply the ' +
+      'Host/Origin fence plus browser authentication per request',
   )
 }

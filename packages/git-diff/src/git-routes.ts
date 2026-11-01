@@ -79,12 +79,14 @@ function failure(error: unknown): Response {
     return sendJson(error.status, { error: { code: error.code, message: error.message } })
   }
   if (error instanceof GitRequestError) {
-    return sendJson(400, { error: { code: 'git/invalid-request', message: error.message } })
+    // A timeout is a 504 even though it also comes from this class; only a
+    // caller mistake is a 400. The thrown message names the subcommand and the
+    // category, never the argv.
+    return error.kind === 'timeout'
+      ? sendJson(504, { error: { code: 'git/timeout', message: error.message } })
+      : sendJson(400, { error: { code: 'git/invalid-request', message: error.message } })
   }
   const message = error instanceof Error ? error.message : String(error)
-  if (message.startsWith('timeout:')) {
-    return sendJson(500, { error: { code: 'git/timeout', message } })
-  }
   return sendJson(500, { error: { code: 'git/failed', message } })
 }
 

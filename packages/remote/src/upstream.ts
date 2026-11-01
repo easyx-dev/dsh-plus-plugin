@@ -55,6 +55,15 @@ export type DataSink = (kind: DataKind, id: StreamId, payload: Uint8Array) => vo
 /** Reports a diagnostic message. */
 export type Reporter = (message: string) => void
 
+/**
+ * 单个上游流允许在 Node 侧排队等待写出的字节上限。
+ *
+ * 隧道不提供端到端反压：relay 会按它自己的节奏推 data 帧。上游比隧道慢时，
+ * 未写出的字节只会堆在这个进程的内存里——一次几十 MB 的上传就够把目标机
+ * 的 DSH 进程压垮。超过上限直接让这条流失败，比让整个进程 OOM 好。
+ */
+const MAX_WRITE_BUFFER_BYTES = 16 * 1024 * 1024
+
 /** One in-flight plain HTTP exchange. */
 interface HttpStream {
   readonly kind: 'http'
@@ -248,6 +257,13 @@ export class UpstreamForwarder {
       return
     }
     if (stream.req.writableEnded) return
+    if (stream.req.writableLength > MAX_WRITE_BUFFER_BYTES) {
+      this.fail(
+        id,
+        `upstream is not draining the request body (${String(stream.req.writableLength)} bytes queued)`,
+      )
+      return
+    }
     stream.req.write(payload)
   }
 
@@ -337,6 +353,13 @@ export class UpstreamForwarder {
       return
     }
     if (stream.settled || stream.socket.destroyed) return
+    if (stream.socket.writableLength > MAX_WRITE_BUFFER_BYTES) {
+      this.fail(
+        id,
+        `upstream socket is not draining (${String(stream.socket.writableLength)} bytes queued)`,
+      )
+      return
+    }
     stream.socket.write(payload)
   }
 

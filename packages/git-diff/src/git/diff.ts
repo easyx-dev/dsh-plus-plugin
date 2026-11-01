@@ -14,10 +14,10 @@
  * on what a diff line is.
  */
 
-import { open, readFile, stat } from 'node:fs/promises'
+import { lstat, open, readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GitDiffHunk, GitDiffSource, GitFileDiffPayload, GitFileStatus } from './types.js'
-import { runGit } from './run.js'
+import { NO_EXTERNAL_DIFF, runGit } from './run.js'
 
 /** Diff body lines past which the hunk list is cut. */
 export const DIFF_MAX_LINES = 4_000
@@ -201,6 +201,15 @@ export function parseUnifiedFileDiff(
  */
 const MAX_SIDE_BYTES = 2 * 1024 * 1024
 
+/**
+ * Stderr spellings git uses when a path simply does not exist on that side.
+ *
+ * Deliberately narrow: matching any non-zero exit would turn a corrupt object
+ * store into "the file was added", which is a wrong answer rather than a
+ * failure the panel can report.
+ */
+const MISSING_OBJECT = /does not exist|exists on disk, but not in/i
+
 /** One side's whole text, or the fact that it is too large to send. */
 interface SideText {
   readonly text: string | null
@@ -227,15 +236,21 @@ async function readBlob(
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<SideText> {
-  const result = await runGit(ctx, executable, ['show', spec], {
+  const result = await runGit(ctx, executable, ['show', ...NO_EXTERNAL_DIFF, spec], {
     cwd: root,
     signal,
     timeoutMs,
     maxBytes: MAX_SIDE_BYTES + 64,
   })
   // A missing object is one of the two sides not existing, which is ordinary:
-  // a newly added file has no old version, a deleted one no new version.
-  if (result.exitCode !== 0) return { text: null, truncated: false }
+  // a newly added file has no old version, a deleted one no new version. Only
+  // the spellings git uses for "there is no such path in this tree" qualify;
+  // a corrupt object store or a permission failure must surface as a failure
+  // instead of silently rendering one side as an addition/deletion.
+  if (result.exitCode !== 0) {
+    if (MISSING_OBJECT.test(result.stderr)) return { text: null, truncated: false }
+    throw new Error(`git show failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
+  }
   const truncated = result.truncated || result.stdout.length > MAX_SIDE_BYTES
   return { text: truncated ? result.stdout.slice(0, MAX_SIDE_BYTES) : result.stdout, truncated }
 }
@@ -243,12 +258,20 @@ async function readBlob(
 /**
  * Read a working-tree file's text.
  *
+ * The path came from a repository listing, but the working tree is still
+ * writable by whatever the Session is working on: a symlink there would make
+ * this read a file outside the repository, and a FIFO would block the request
+ * forever. `lstat` keeps the read on the entry itself, and only a regular file
+ * has a whole text to compare.
+ *
  * @param absolute - absolute path of the file on disk.
- * @returns its text, or `null` when it is gone or unreadable as text.
+ * @returns its text, or `null` when it is gone, not a regular file, or
+ *   unreadable as text.
  */
 async function readWorkingFile(absolute: string): Promise<SideText> {
   try {
-    const info = await stat(absolute)
+    const info = await lstat(absolute)
+    if (!info.isFile()) return { text: null, truncated: false }
     const truncated = info.size > MAX_SIDE_BYTES
     const buffer = truncated ? await readHead(absolute, MAX_SIDE_BYTES) : await readFile(absolute)
     // A NUL byte is how every text tool decides a file is not text, and it is
@@ -357,7 +380,7 @@ export async function readFileDiff(
     const result = await runGit(
       ctx,
       executable,
-      ['show', context, '--format=', commit, '--', request.file],
+      ['show', ...NO_EXTERNAL_DIFF, context, '--format=', commit, '--', request.file],
       { cwd: request.root, signal, timeoutMs },
     )
     if (result.exitCode !== 0) {
@@ -375,7 +398,7 @@ export async function readFileDiff(
     const result = await runGit(
       ctx,
       executable,
-      ['diff', '--cached', context, '--', request.file],
+      ['diff', '--cached', ...NO_EXTERNAL_DIFF, context, '--', request.file],
       { cwd: request.root, signal, timeoutMs },
     )
     if (result.exitCode !== 0) {
@@ -387,7 +410,7 @@ export async function readFileDiff(
     return await withSides(parsed, `HEAD:${request.file}`, `:${request.file}`, undefined)
   }
 
-  const result = await runGit(ctx, executable, ['diff', context, '--', request.file], {
+  const result = await runGit(ctx, executable, ['diff', ...NO_EXTERNAL_DIFF, context, '--', request.file], {
     cwd: request.root,
     signal,
     timeoutMs,
@@ -408,7 +431,7 @@ export async function readFileDiff(
   const untracked = await runGit(
     ctx,
     executable,
-    ['diff', context, '--no-index', '--', nullPath(), absolute],
+    ['diff', ...NO_EXTERNAL_DIFF, context, '--no-index', '--', nullPath(), absolute],
     { cwd: request.root, signal, timeoutMs },
   )
   // `--no-index` exits 1 whenever the two sides differ, which is exactly the

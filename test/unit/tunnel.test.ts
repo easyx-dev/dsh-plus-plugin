@@ -98,6 +98,34 @@ describe('TunnelClient state machine', () => {
     expect(sockets.length).toBe(1)
   })
 
+  it('resumes after a denial when the operator asks to reconnect', async () => {
+    let dials = 0
+    const sockets: MockSocket[] = []
+    const client = new TunnelClient({
+      port: 1,
+      dial: async () => {
+        dials += 1
+        const socket = new MockSocket()
+        sockets.push(socket)
+        return socket
+      },
+    })
+    client.start()
+    await waitFor(() => sockets[0]?.text.length !== undefined, { label: 'hello frame' })
+    sockets[0]?.deliver({ t: 'denied', reason: 'device revoked' })
+    await waitFor(() => client.getState().phase === 'idle', { label: 'idle after denial' })
+    expect(client.getDeniedReason()).toBe('device revoked')
+
+    // 拒绝不是终态：面板上的「重新连接」必须真的能恢复，否则换了密钥也要重启进程。
+    client.kick()
+    await waitFor(() => dials === 2, { label: 'redial after kick' })
+    expect(client.getDeniedReason()).toBeUndefined()
+
+    sockets[1]?.deliver({ t: 'welcome', v: PROTOCOL_VERSION, framing: 'hybrid' })
+    await waitFor(() => client.getState().phase === 'open', { label: 'open after kick' })
+    client.dispose()
+  })
+
   it('reconnects after a failed dial when the backoff elapses', async () => {
     let dials = 0
     const sockets: MockSocket[] = []

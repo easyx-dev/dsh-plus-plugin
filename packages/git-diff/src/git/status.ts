@@ -15,7 +15,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { GitFileChange, GitFileStatus, GitStatusPayload, GitSubmodule } from './types.js'
-import { runGit } from './run.js'
+import { NO_EXTERNAL_DIFF, runGit } from './run.js'
 import { rootName } from './repo.js'
 
 /** Entries past which the path list is cut and `truncated` is set. */
@@ -355,11 +355,32 @@ export async function readStatus(
   // refresh from costing three sequential round trips to the filesystem.
   const [status, unstagedNumstat, stagedNumstat] = await Promise.all([
     runGit(ctx, executable, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, signal, timeoutMs }),
-    runGit(ctx, executable, ['diff', '--numstat', '-z', '--no-renames'], { cwd: root, signal, timeoutMs }),
-    runGit(ctx, executable, ['diff', '--cached', '--numstat', '-z', '--no-renames'], { cwd: root, signal, timeoutMs }),
+    runGit(ctx, executable, ['diff', ...NO_EXTERNAL_DIFF, '--numstat', '-z', '--no-renames'], { cwd: root, signal, timeoutMs }),
+    runGit(ctx, executable, ['diff', '--cached', ...NO_EXTERNAL_DIFF, '--numstat', '-z', '--no-renames'], { cwd: root, signal, timeoutMs }),
   ])
   if (status.exitCode !== 0) {
     throw new Error(`git status failed: ${status.stderr.trim().split('\n')[0] ?? ''}`)
+  }
+  // A truncated stream keeps only its tail, so the first record is a fragment.
+  // Parsing it would invent a path; the honest answer is to report the limit.
+  if (status.truncated) {
+    throw new Error('git status output exceeded the output limit; refusing to parse a partial status')
+  }
+  // Line counts are optional data, but a failed or truncated numstat read is not
+  // "this file has no counts": it would silently turn every count into null.
+  const numstatReads = [
+    ['unstaged', unstagedNumstat],
+    ['staged', stagedNumstat],
+  ] as const
+  for (const [label, result] of numstatReads) {
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `git diff --numstat (${label}) failed: ${result.stderr.trim().split('\n')[0] ?? ''}`,
+      )
+    }
+    if (result.truncated) {
+      throw new Error(`git diff --numstat (${label}) output exceeded the output limit`)
+    }
   }
 
   const groups = parseStatus(

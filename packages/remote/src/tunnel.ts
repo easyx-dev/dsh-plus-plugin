@@ -106,6 +106,14 @@ export class TunnelClient {
   private state: TunnelState = { phase: 'idle' }
   /** Why the relay refused us, once it has. Kept for the settings panel. */
   private denied: string | undefined
+  /**
+   * The relay made a policy decision against us, so automatic retries would only
+   * hammer it. Unlike `disposed`, this state is **reversible**: the settings
+   * panel's "reconnect" must be able to resume after the operator fixes the cause
+   * (binds a new key, or the relay re-enables the device) — otherwise the only
+   * way back is restarting DSH.
+   */
+  private refused = false
   private attempt = 0
   private disposed = false
   private reconnectTimer: NodeJS.Timeout | undefined
@@ -154,6 +162,9 @@ export class TunnelClient {
   kick(): void {
     if (this.disposed) return
     if (this.socket !== undefined || this.connecting !== undefined) return
+    // 被拒绝过也要放手重试：拒绝是策略判定，策略可以被操作员改回来。
+    this.refused = false
+    this.denied = undefined
     if (this.reconnectTimer !== undefined) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = undefined
@@ -177,7 +188,7 @@ export class TunnelClient {
   // -------------------------------------------------------------------------
 
   private async connect(): Promise<void> {
-    if (this.disposed) return
+    if (this.disposed || this.refused) return
     this.attempt += 1
     this.publish({ phase: 'connecting', attempt: this.attempt })
 
@@ -283,6 +294,7 @@ export class TunnelClient {
         return
       }
       this.framing = frame.framing
+      this.denied = undefined
       this.attempt = 0
       this.publish({ phase: 'open', framing: frame.framing, since: Date.now() })
       this.report(`tunnel open, framing=${frame.framing}`)
@@ -290,11 +302,11 @@ export class TunnelClient {
     }
 
     if (frame.t === 'denied') {
-      // A refusal is a policy decision, not a transient fault: do not hammer
-      // the relay with reconnects.
+      // A refusal is a policy decision, not a transient fault: stop retrying,
+      // but stay resumable through kick().
+      this.refused = true
       this.denied = frame.reason
       this.report(`relay denied the tunnel: ${frame.reason}`)
-      this.disposed = true
       this.teardown('denied')
       this.publish({ phase: 'idle' })
       return
@@ -323,7 +335,7 @@ export class TunnelClient {
   }
 
   private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer !== undefined) return
+    if (this.disposed || this.refused || this.reconnectTimer !== undefined) return
     const delay = this.nextDelay()
     this.publish({ phase: 'backoff', attempt: this.attempt, retryInMs: delay })
     this.report(`reconnecting in ${String(delay)}ms (attempt ${String(this.attempt)})`)

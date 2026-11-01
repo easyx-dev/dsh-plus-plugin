@@ -7,7 +7,12 @@ import { runProcess } from '../helpers/process.ts'
 import { relayAppPath, relayAvailable, startRelay, type RelayInstance } from '../helpers/relay.ts'
 import { dialTunnel } from '../../packages/remote/src/websocket.ts'
 
-const approveSource = "import { approveBind } from \"../src/services/tunnel/tunnel-bind.server.ts\";\nimport { db } from \"../src/db/index.ts\";\nimport { clientUser } from \"../src/db/schema/index.ts\";\n\nconst code = process.argv[2] ?? \"\";\n\nlet [user] = await db.select({ id: clientUser.id }).from(clientUser).limit(1);\nif (user === undefined) {\n\t[user] = await db\n\t\t.insert(clientUser)\n\t\t.values({\n\t\t\tusername: \"vitest-bind-client\",\n\t\t\temail: \"vitest-bind@example.invalid\",\n\t\t\tpasswordHash: \"not-used-by-test\",\n\t\t\tclientRoleIds: [],\n\t\t\tstatus: \"active\",\n\t\t\temailVerified: true,\n\t\t})\n\t\t.returning({ id: clientUser.id });\n}\nif (user === undefined) {\n\tconsole.log(\"NOUSER\");\n\tprocess.exit(0);\n}\nconsole.log((await approveBind(code, user.id)) ? \"OK\" : \"FAIL\");\nprocess.exit(0);\n"
+/**
+ * relay 侧夹具：以已有管理员身份批准一个待批设备码后退出。
+ * 路径须跟随 relay 的目录调整（services/device/*）与单认证模型（db/schema/admin-user）；
+ * 旧的 services/tunnel/* 与 client-user 表已在 tunnel→device 重构中删除。
+ */
+const approveSource = "import { approveBind } from \"../src/services/device/device-bind.server.ts\";\nimport { db } from \"../src/db/index.ts\";\nimport { adminUser } from \"../src/db/schema/index.ts\";\n\nconst code = process.argv[2] ?? \"\";\n\nlet [user] = await db.select({ id: adminUser.id }).from(adminUser).limit(1);\nif (user === undefined) {\n\t[user] = await db\n\t\t.insert(adminUser)\n\t\t.values({\n\t\t\tusername: \"vitest-bind-client\",\n\t\t\temail: \"vitest-bind@example.invalid\",\n\t\t\tpasswordHash: \"not-used-by-test\",\n\t\t\tadminRoleIds: [],\n\t\t\tstatus: \"active\",\n\t\t})\n\t\t.returning({ id: adminUser.id });\n}\nif (user === undefined) {\n\tconsole.log(\"NOUSER\");\n\tprocess.exit(0);\n}\nconsole.log((await approveBind(code, user.id)) ? \"OK\" : \"FAIL\");\nprocess.exit(0);\n"
 
 describe.skipIf(!relayAvailable())('device-code binding (step 2a)', () => {
   let relay: RelayInstance
@@ -56,7 +61,7 @@ describe.skipIf(!relayAvailable())('device-code binding (step 2a)', () => {
       cwd: relayAppPath,
       env: relay.env as NodeJS.ProcessEnv,
     })
-    check(approved.stdout.includes('OK'), '客户端用户批准成功', approved.stdout.trim().slice(-80))
+    check(approved.stdout.includes('OK'), '管理员批准成功', approved.stdout.trim().slice(-80))
 
     const claimed = await post('/api/tunnel/bind/poll', { code })
     const claimedBody = claimed.json as { state?: string; deviceKey?: string }

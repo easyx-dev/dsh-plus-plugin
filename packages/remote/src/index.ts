@@ -29,6 +29,7 @@ import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { RemoteConfig } from './config.js'
 export { remoteConfigFields } from './config.js'
+import { relayTunnelUrl } from './bind.js'
 import { registerSettingsRoutes } from './settings-routes.js'
 import { readDeviceCredential, readStoredRelayUrl, resolveStoredCredential } from './enroll.js'
 import { SUPPORTED_FRAMINGS, type Framing } from './protocol.js'
@@ -151,8 +152,14 @@ async function startTunnelResolvingCredential(
     }
   }
 
+  // One input serves two purposes: the HTTP base for binding and the WebSocket
+  // endpoint for dialing. Normalize the root path and http(s) here, otherwise a
+  // `WebSocket` dials the site root and fails the handshake forever (typing the
+  // site root is a perfectly reasonable thing for an operator to do).
+  const dialUrl = relayTunnelUrl(config.relayUrl)
+
   report(
-    `dialing ${config.relayUrl} (framing=${config.framing}, ` +
+    `dialing ${dialUrl} (framing=${config.framing}, ` +
       `carrier=${config.credentialCarrier}, credential=${deviceKey === '' ? 'none' : 'present'})`,
   )
 
@@ -175,7 +182,7 @@ async function startTunnelResolvingCredential(
     dial: async () => {
       const key = await resolveKey()
       return dialTunnel({
-        url: config.relayUrl,
+        url: dialUrl,
         framings: FRAMING_CHOICES[config.framing],
         carrier: config.credentialCarrier as CredentialCarrier,
         ...(key === '' ? {} : { deviceKey: key }),
@@ -302,6 +309,59 @@ function checkAuthorityTrusted(authority: string, ctx: Context): void {
 export function registerRemote(ctx: Context, config: RemoteConfig): void {
   let client: TunnelClient | undefined
   let stopped = false
+  let starting: Promise<void> | undefined
+
+  // Port resolution is async, but activation must stay synchronous. The promise
+  // is kept so a later start (settings-panel binding) can reuse the same answer.
+  const portPromise = resolvePort(ctx)
+
+  /**
+   * Start the tunnel if it is not running yet.
+   *
+   * This has to be repeatable: a fresh deployment usually activates **without**
+   * a relay URL or a device key (the operator binds from the settings panel), and
+   * the panel's "bound, redial now" path must be able to create the client that
+   * activation never created.
+   */
+  const startIfNeeded = async (): Promise<void> => {
+    if (stopped || client !== undefined) return
+    if (starting !== undefined) return starting
+
+    starting = (async () => {
+      try {
+        const port = await portPromise
+        if (stopped) return
+        if (port === undefined) {
+          report('FAILED to observe webServer.port before the timeout; tunnel not started')
+          return
+        }
+        report(`upstream target is http://127.0.0.1:${String(port)}`)
+
+        // The relay URL may only exist in the credential store: the operator
+        // binds from the settings panel and never edits the config file.
+        // Explicit configuration wins over the stored record.
+        const storedRelayUrl = config.relayUrl === '' ? await readStoredRelayUrl(ctx) : undefined
+        const effectiveRelayUrl = config.relayUrl === '' ? storedRelayUrl : config.relayUrl
+
+        if (effectiveRelayUrl === undefined || effectiveRelayUrl === '') {
+          report('relayUrl is not set; tunnel not started (plugin is inert)')
+          return
+        }
+        if (config.relayUrl === '') {
+          report('using the relay URL stored by the settings panel')
+        }
+
+        const effectiveConfig: RemoteConfig = { ...config, relayUrl: effectiveRelayUrl }
+        checkConfiguration(effectiveConfig, ctx)
+
+        client = await startTunnelResolvingCredential(ctx, effectiveConfig, port)
+      } finally {
+        starting = undefined
+      }
+    })()
+
+    return starting
+  }
 
   registerSettingsRoutes(ctx, report, {
     currentRelayUrl: () => config.relayUrl,
@@ -309,8 +369,15 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
       state: client?.getState(),
       deniedReason: client?.getDeniedReason(),
     }),
-    kick: () => {
-      client?.kick()
+    // Called after a key is bound. With a running client this reconnects
+    // immediately so the next dial reads the new key; without one (the common
+    // first-time path) it creates the client activation could not create.
+    kick: async () => {
+      if (client === undefined) {
+        await startIfNeeded()
+        return
+      }
+      client.kick()
     },
     disconnect: () => {
       client?.dispose()
@@ -321,39 +388,9 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
 
   if (config.diagnosticProbeRoute) registerDiagnosticRoute(ctx)
 
-  // Port resolution is async, but activation must stay synchronous. Failures are
-  // reported rather than thrown. The port is reported even when the tunnel is not
-  // configured: an operator debugging "why is nothing connecting" needs it.
-  resolvePort(ctx)
-    .then(async (port) => {
-      if (stopped) return
-      if (port === undefined) {
-        report('FAILED to observe webServer.port before the timeout; tunnel not started')
-        return
-      }
-      report(`upstream target is http://127.0.0.1:${String(port)}`)
-
-      // relay 地址可能只存在于凭据库里：用户在设置页填域名并绑定后，
-      // 无需再编辑配置文件。配置优先（显式写下的意图高于历史记录）。
-      const storedRelayUrl = config.relayUrl === '' ? await readStoredRelayUrl(ctx) : undefined
-      const effectiveRelayUrl = config.relayUrl === '' ? storedRelayUrl : config.relayUrl
-
-      if (effectiveRelayUrl === undefined || effectiveRelayUrl === '') {
-        report('relayUrl is not set; tunnel not started (plugin is inert)')
-        return
-      }
-      if (config.relayUrl === '') {
-        report('using the relay URL stored by the settings panel')
-      }
-
-      const effectiveConfig: RemoteConfig = { ...config, relayUrl: effectiveRelayUrl }
-      checkConfiguration(effectiveConfig, ctx)
-
-      client = await startTunnelResolvingCredential(ctx, effectiveConfig, port)
-    })
-    .catch((error: unknown) => {
-      report(`startup failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+  void startIfNeeded().catch((error: unknown) => {
+    report(`startup failed: ${error instanceof Error ? error.message : String(error)}`)
+  })
 
   // The tunnel must not outlive the plugin's fiber.
   ctx.effect(

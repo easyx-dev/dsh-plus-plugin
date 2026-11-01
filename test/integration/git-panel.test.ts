@@ -94,14 +94,42 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     if (work !== undefined) await removeDir(work)
   })
 
-  it('keeps the routes inside the Connection fence and settings outside it', async () => {
+  it('fences the settings routes as tightly as the /api routes', async () => {
     const check = createCheck()
     const anonymous = await send('/api/git.status?sessionId=whatever', { host: AUTHORITY })
     check(anonymous.status === 401, 'no cookie is 401', String(anonymous.status))
     const untrusted = await send('/api/git.status?sessionId=whatever', { cookie, host: 'evil.example' })
     check(untrusted.status === 403, 'an untrusted Host is 403', String(untrusted.status))
-    const outside = await send('/dsh-plus/state', { host: AUTHORITY })
-    check(outside.status === 200, 'the unfenced settings route still answers', String(outside.status))
+
+    // 设置路由走 ctx.webServer，不在 /api 载体上，所以必须自己复刻同一道闸门：
+    // 没有浏览器会话是 401，Host 不可信是 403，否则一条跨站请求就能把隧道
+    // 指向攻击者的 relay（DNS rebinding 即可做到）。
+    const settingsAnonymous = await send('/dsh-plus/state', { host: AUTHORITY })
+    check(
+      settingsAnonymous.status === 401,
+      'the settings route without a cookie is 401',
+      String(settingsAnonymous.status),
+    )
+    const settingsUntrusted = await send('/dsh-plus/state', { cookie, host: 'evil.example' })
+    check(
+      settingsUntrusted.status === 403,
+      'the settings route under an untrusted Host is 403',
+      String(settingsUntrusted.status),
+    )
+    const settingsOwn = await send('/dsh-plus/state', { host: AUTHORITY, cookie })
+    check(
+      settingsOwn.status === 200,
+      "the operator's own session still reads the settings state",
+      String(settingsOwn.status),
+    )
+
+    const writeAnonymous = await send('/dsh-plus/unbind', { host: AUTHORITY }, { method: 'POST' })
+    check(
+      writeAnonymous.status === 401,
+      'a settings write without a cookie is 401',
+      String(writeAnonymous.status),
+    )
+
     check(sessionId !== '', 'created a Session inside the fixture repository')
   })
 

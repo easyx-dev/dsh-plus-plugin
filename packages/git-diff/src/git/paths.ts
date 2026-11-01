@@ -7,12 +7,25 @@
  * attack, and silently rewriting it would hide both.
  */
 
+/**
+ * How a rejected request should be answered.
+ *
+ * `invalid` is a caller mistake (a malformed revision, a path outside the
+ * repository); `timeout` is the command outliving its budget. The route maps
+ * the kind to a status code, so a timeout cannot be reported as a bad request.
+ */
+export type GitRequestErrorKind = 'invalid' | 'timeout'
+
 /** A rejected request, carrying the message the route answers with. */
 export class GitRequestError extends Error {
   /**
    * @param message - why the value was refused; served to the browser verbatim.
+   * @param kind - the category the route maps to an HTTP status.
    */
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly kind: GitRequestErrorKind = 'invalid',
+  ) {
     super(message)
     this.name = 'GitRequestError'
   }
@@ -55,6 +68,10 @@ const SEPARATORS = /[/\\]/
  * party, and a `..` segment here means the caller is addressing a file the
  * panel never listed.
  *
+ * Payload paths are always `/`-separated, so a backslash is refused outright
+ * rather than treated as a separator that could hide a `..` segment from the
+ * segment check (`a\..\..\etc` is one `/`-segment but three Windows ones).
+ *
  * @param value - the caller's `file` parameter.
  * @returns the same string, narrowed.
  * @throws {GitRequestError} when the value is absolute, empty, or climbs out.
@@ -66,7 +83,10 @@ export function assertRepoRelative(value: string): string {
   if (SEPARATORS.test(value[0] ?? '') || /^[A-Za-z]:/.test(value)) {
     throw new GitRequestError(`file must be repository-relative: ${JSON.stringify(value)}`)
   }
-  const segments = value.split('/')
+  if (value.includes('\\')) {
+    throw new GitRequestError(`file must use '/'-separated repository paths: ${JSON.stringify(value)}`)
+  }
+  const segments = value.split(/[/\\]/)
   if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
     throw new GitRequestError(`file must not contain empty, '.' or '..' segments: ${JSON.stringify(value)}`)
   }

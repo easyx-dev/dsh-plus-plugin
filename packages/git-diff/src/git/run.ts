@@ -9,9 +9,13 @@
  *   - **a scrubbed environment.** `ctx.subprocess` drops credential-shaped names
  *     from the ambient environment, and the explicit overlay below removes the
  *     remaining reasons a git invocation would behave differently than the
- *     repository's own content implies: user and repository configuration
- *     (hooks, `core.pager`, aliases, `includeIf`), the terminal prompt, the
- *     optional lock file, and the ambient locale.
+ *     repository's own content implies: global and system configuration
+ *     (aliases, `includeIf`, `core.pager`), every `GIT_*` variable that points
+ *     git at another repository or injects a program, the terminal prompt, the
+ *     optional lock file, and the ambient locale. Repository configuration
+ *     itself cannot be disabled from the environment; the `--no-ext-diff` and
+ *     `--no-textconv` flags every diff/show read carries are what keep a
+ *     repository's `diff.external` from running a program.
  *   - **bounded output and time.** A repository can be enormous and a `git` can
  *     be a slow filesystem call away; both limits are explicit rather than
  *     inherited.
@@ -42,19 +46,53 @@ export const DEFAULT_TIMEOUT_MS = 10_000
 /**
  * Environment every git child runs under.
  *
- * `GIT_CONFIG_COUNT=0` is the one that matters most: it makes git ignore the
- * user's and the repository's configuration files, which is what keeps a
- * `pre-commit` hook, a configured pager, or an `includeIf` from turning a read
- * into a side effect. The remaining entries cover the rest: no credential
- * prompt, no `*.lock` files written by an index read, and a locale that keeps
- * git's own output parseable.
+ * Two layers are needed, and `GIT_CONFIG_COUNT=0` alone is neither of them: it
+ * does **not** make git ignore configuration files, so a repository's
+ * `diff.external` or an ambient `GIT_EXTERNAL_DIFF` would still run a program
+ * (and replace the diff body with its output). The overlay therefore:
+ *
+ *   - pins the global and system configuration to the null device and disables
+ *     the system file outright, so a user's `diff.external`, alias, pager or
+ *     `includeIf` never reaches a read;
+ *   - tombstones the ambient variables that redirect git at another repository
+ *     or object store, or name a program for it to run. `undefined` is the
+ *     subprocess seam's delete marker; an empty string would instead be a path
+ *     or a command;
+ *   - keeps the terminal prompt, the optional lock file and the locale fixed so
+ *     a read stays parseable and side-effect free.
+ *
+ * Repository configuration is not covered by either layer (git has no
+ * environment knob for it), which is why every diff/show invocation also passes
+ * {@link NO_EXTERNAL_DIFF}.
  */
-const GIT_ENV = {
+const GIT_ENV: NodeJS.ProcessEnv = {
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_COUNT: '0',
   GIT_TERMINAL_PROMPT: '0',
   GIT_OPTIONAL_LOCKS: '0',
   LC_ALL: 'C',
-} as const
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_NAMESPACE: undefined,
+  GIT_EXTERNAL_DIFF: undefined,
+}
+
+/**
+ * Flags every `git diff` and `git show` read carries.
+ *
+ * `--no-ext-diff` refuses an external diff driver however it was configured —
+ * repository `.git/config`, a global file, or the environment — and
+ * `--no-textconv` refuses a configured text-conversion program. Both would
+ * otherwise execute code chosen by the repository and replace the body this
+ * module parses.
+ */
+export const NO_EXTERNAL_DIFF = ['--no-ext-diff', '--no-textconv'] as const
 
 /** One settled git command. */
 export interface GitRunResult {
@@ -105,8 +143,9 @@ export async function resolveGit(ctx: Context): Promise<string | undefined> {
  * @param args - git arguments; never shell-interpreted.
  * @param options - working directory, lifetime, and limits.
  * @returns the exit facts and collected output.
- * @throws {GitRequestError} with a message starting `timeout:` when the budget
- *   elapsed, or when the caller aborted the request.
+ * @throws {GitRequestError} with kind `timeout` when the budget elapsed, or
+ *   when the caller aborted the request. The message names the subcommand only:
+ *   the argv is not the browser's business and may carry absolute paths.
  */
 export async function runGit(
   ctx: Context,
@@ -137,10 +176,10 @@ export async function runGit(
   // signal-killed child normally reports.
   if (signal.aborted) {
     handle.terminate()
+    const subcommand = args[0] ?? ''
     throw new GitRequestError(
-      timeout.aborted
-        ? `timeout: git ${args.join(' ')} exceeded ${String(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)}ms`
-        : `timeout: git ${args.join(' ')} was cancelled`,
+      timeout.aborted ? `git ${subcommand} timed out` : `git ${subcommand} was cancelled`,
+      'timeout',
     )
   }
 

@@ -16,9 +16,77 @@
  * browser panel never holds a credential of any kind.
  */
 
+/** 允许出现在 relay 地址里的协议：只要能派生出 http(s) 与 ws(s) 即可。 */
+const RELAY_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:'])
+
+/**
+ * 校验并规整操作员填写的 relay 地址。
+ *
+ * ## 为什么只做形状校验，不封内网地址
+ *
+ * 这个值来自设置面板，而面板现在已经过 DSH 的 Host/Origin 栅栏与浏览器认证
+ * （见 `settings-routes.ts` 的 `fence()`），所以它不再是"匿名可达的 SSRF"。
+ * 反过来说，**本地开发就是把 relay 跑在 `http://127.0.0.1:7788`**，
+ * 封掉 loopback 会直接把开发流程打断。因此这里只拒绝形状明显不合法的输入：
+ * 非绝对 URL、非 http(s)/ws(s) 协议、URL 里夹带凭据（那会把用户名密码写进
+ * 凭据库与日志）。
+ *
+ * @param relayUrl - 操作员填写的地址。
+ * @returns 去掉首尾空白后的原值。
+ * @throws 当地址不是可用形状时抛出，消息直接展示给面板。
+ */
+export function assertRelayUrl(relayUrl: string): string {
+  const trimmed = relayUrl.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error(`relay URL is not an absolute URL: ${trimmed}`)
+  }
+  if (!RELAY_PROTOCOLS.has(parsed.protocol)) {
+    throw new Error(`relay URL must use http(s) or ws(s), got ${parsed.protocol}`)
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('relay URL must not embed credentials')
+  }
+  return trimmed
+}
+
 /** A relay endpoint base derived from the configured relay URL (`ws(s)` → `http(s)`). */
 export function relayHttpBase(relayUrl: string): string {
 	return relayUrl.trim().replace(/^ws:/u, 'http:').replace(/^wss:/u, 'https:').replace(/\/+$/u, '')
+}
+
+/**
+ * The tunnel endpoint to dial, derived from the operator-entered relay URL.
+ *
+ * The settings panel has one input for two purposes: the HTTP base used by the
+ * device-code flow, and the WebSocket endpoint dialed by the tunnel. An operator
+ * reasonably types the site root (`http://127.0.0.1:7788`), which the bind flow
+ * accepts but a raw `WebSocket` cannot use — it would dial the root path and
+ * fail the handshake forever. Normalize here so both spellings work:
+ *
+ * - `http(s)` → `ws(s)`
+ * - a root path (empty or `/`) → `/tunnel`
+ * - a full endpoint (`…/tunnel`) is left untouched
+ *
+ * @param relayUrl - the configured or stored relay URL.
+ * @returns the endpoint to hand to `WebSocket`.
+ */
+export function relayTunnelUrl(relayUrl: string): string {
+	const trimmed = relayUrl.trim()
+	try {
+		const url = new URL(trimmed)
+		if (url.protocol === 'http:') url.protocol = 'ws:'
+		else if (url.protocol === 'https:') url.protocol = 'wss:'
+		if (url.pathname === '' || url.pathname === '/') url.pathname = '/tunnel'
+		url.hash = ''
+		return url.toString()
+	} catch {
+		// Not a parseable absolute URL: hand it over unchanged so the dial error
+		// names exactly what the operator typed.
+		return trimmed
+	}
 }
 
 /** Identity reported when starting a bind, shown to the operator for recognition. */
@@ -61,7 +129,7 @@ export async function startBind(
   relayUrl: string,
   identity: BindIdentity,
 ): Promise<PendingBind> {
-  const endpoint = new URL('/api/tunnel/bind/start', relayHttpBase(relayUrl))
+  const endpoint = new URL('/api/tunnel/bind/start', relayHttpBase(assertRelayUrl(relayUrl)))
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -97,7 +165,7 @@ export async function startBind(
  * @throws When the relay is unreachable or answers unexpectedly.
  */
 export async function pollBind(relayUrl: string, code: string): Promise<BindPoll> {
-  const endpoint = new URL('/api/tunnel/bind/poll', relayHttpBase(relayUrl))
+  const endpoint = new URL('/api/tunnel/bind/poll', relayHttpBase(assertRelayUrl(relayUrl)))
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
