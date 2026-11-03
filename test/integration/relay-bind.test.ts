@@ -5,7 +5,6 @@ import { createCheck } from '../helpers/check.ts'
 import { nodeRequest } from '../helpers/node-http.ts'
 import { runProcess } from '../helpers/process.ts'
 import { relayAppPath, relayAvailable, startRelay, type RelayInstance } from '../helpers/relay.ts'
-import { dialTunnel } from '../../packages/remote/src/websocket.ts'
 
 /**
  * relay 侧夹具：以已有管理员身份批准一个待批设备码后退出。
@@ -71,13 +70,17 @@ describe.skipIf(!relayAvailable())('device-code binding (step 2a)', () => {
     const replay = await post('/api/tunnel/bind/poll', { code })
     check((replay.json as { state?: string })?.state === 'gone', '设备码一次性（重放返回 gone）', replay.text)
 
-    const socket = await dialTunnel({
-      url: relay.url.replace(/^http/u, 'ws') + '/tunnel',
-      framings: ['hybrid'],
+    // The credential must unlock the frp config: that is what proves the key is
+    // usable end to end now that the custom tunnel endpoint is gone.
+    const configResponse = await post('/api/tunnel/frp/config', {
       deviceKey: String(claimedBody.deviceKey),
-      device: 'vitest-bind',
     })
-    socket.close(1000, 'test done')
+    const configBody = configResponse.json as { config?: string }
+    check(
+      typeof configBody.config === 'string' && configBody.config.includes('[[proxies]]'),
+      '设备密钥可换取 frp 配置',
+      String(configBody.config ?? '').slice(0, 60),
+    )
     expect((claimedBody.deviceKey ?? '').length).toBeGreaterThan(20)
   }, 120_000)
 })
