@@ -22,15 +22,26 @@ export const remoteConfigFields = {
   deviceKey: Schema.string().default(''),
   /** Human-readable identity for the relay's logs (not used for authorization). */
   deviceName: Schema.string().default(''),
-  /** Data-frame encoding; `json` forces the readable form when capturing traffic. */
-  framing: Schema.union(['auto', 'hybrid', 'json']).default('auto'),
-  /** Where to present the credential in the handshake. */
-  credentialCarrier: Schema.union(['header', 'subprotocol']).default('header'),
   /**
    * Diagnostic only. Registers a temporary unauthenticated
    * `GET /dsh-plus-probe` route that echoes the observed `Host`/`Origin`.
    */
   diagnosticProbeRoute: Schema.boolean().default(false),
+  /**
+   * Path to the `frpc` binary.
+   *
+   * Empty means "look for one next to this plugin's assets, then on `PATH`".
+   * Set it explicitly for a pre-installed binary or an air-gapped deployment
+   * where the bundled download is not available.
+   */
+  frpcPath: Schema.string().default(''),
+  /**
+   * Directory holding the generated `frpc.toml`.
+   *
+   * Defaults to `<DSH_HOME>/frp`. The file contains the device key in clear
+   * text, so it is written with mode 0600 and this directory with 0700.
+   */
+  frpcDir: Schema.string().default(''),
 }
 
 /** The remote module's slice of the plugin configuration. */
@@ -38,7 +49,7 @@ export interface RemoteConfig {
   readonly relayUrl: string
   readonly deviceKey: string
   readonly deviceName: string
-  readonly framing: 'auto' | 'hybrid' | 'json'
-  readonly credentialCarrier: 'header' | 'subprotocol'
   readonly diagnosticProbeRoute: boolean
+  readonly frpcPath: string
+  readonly frpcDir: string
 }

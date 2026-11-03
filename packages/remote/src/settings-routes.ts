@@ -22,9 +22,20 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+// Type-only 且承重：该声明文件携带 `declare module '@deepseek-ai/cordis'`
+// 增强，为 ctx 补上 `webServer`。原先这里靠 index.ts 先导入它才能编译，
+// 因此本文件单独被 tsc 覆盖时（如 tsconfig.test.json）会报
+// "Property 'webServer' does not exist"。显式导入让文件自洽。
+import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { pollBind, relayHttpBase, startBind } from './bind.js'
-import { readDeviceCredential, readStoredRelayUrl, storeDeviceCredential, clearDeviceCredential } from './enroll.js'
-import type { TunnelState } from './tunnel.js'
+import {
+  clearDeviceCredential,
+  readDeviceCredential,
+  readStoredRelayUrl,
+  resolveInstallationId,
+  storeDeviceCredential,
+} from './enroll.js'
+import type { FrpcState } from './frpc-supervisor.js'
 
 /** Upper bound for a settings request body; the panel only sends a URL and a code. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -34,22 +45,28 @@ const STATE_PATH = '/dsh-plus/state'
 const BIND_START_PATH = '/dsh-plus/bind/start'
 const BIND_POLL_PATH = '/dsh-plus/bind/poll'
 const UNBIND_PATH = '/dsh-plus/unbind'
+const RESYNC_PATH = '/dsh-plus/frpc/resync'
 
 /**
  * Everything the panel needs about the tunnel.
  *
- * @param state - the client's current state.
+ * The panel's vocabulary is kept stable across data-plane changes: it asks
+ * "is the tunnel up?", not "which process supervises it". So `running` maps to
+ * `open` and `restarting` maps to `offline` with a retry hint.
+ *
+ * @param state - the supervisor's current state.
  * @param deniedReason - why the relay refused us, when it did.
  * @returns a JSON-safe summary.
  */
 function describeTunnel(
-  state: TunnelState | undefined,
+  state: FrpcState | undefined,
   deniedReason: string | undefined,
 ): Record<string, unknown> {
   if (state === undefined) return { phase: 'idle' }
-  if (state.phase === 'open') return { phase: 'open', framing: state.framing }
-  if (state.phase === 'backoff') return { phase: 'offline', retryInMs: state.retryInMs }
-  if (state.phase === 'connecting') return { phase: 'connecting' }
+  if (state.phase === 'running') return { phase: 'open' }
+  if (state.phase === 'restarting')
+    return { phase: 'offline', retryInMs: state.retryInMs }
+  if (state.phase === 'stopped') return { phase: 'idle' }
   return { phase: 'idle', ...(deniedReason === undefined ? {} : { deniedReason }) }
 }
 
@@ -159,7 +176,7 @@ export interface SettingsRouteDeps {
   /** Reads the relay URL this process is configured with. */
   readonly currentRelayUrl: () => string
   /** Reads the tunnel client's current state, when one is running. */
-  readonly currentState: () => { state: TunnelState | undefined; deniedReason: string | undefined }
+  readonly currentState: () => { state: FrpcState | undefined; deniedReason: string | undefined }
   /**
    * Reconnects immediately, or starts the tunnel when one is not running yet.
    *
@@ -236,7 +253,13 @@ export function registerSettingsRoutes(
     }
 
     try {
-      const pending = await startBind(relayUrl, { deviceName: deps.deviceName() })
+      // 带上安装标识，让同一台机器的重绑复用原设备（/d/<id>/ 地址稳定、
+      // 管理端不会堆出同名幽灵设备）。取值失败不应阻断绑定，因此单独兜底。
+      const installationId = await resolveInstallationId(ctx).catch(() => undefined)
+      const pending = await startBind(relayUrl, {
+        deviceName: deps.deviceName(),
+        ...(installationId === undefined ? {} : { installationId }),
+      })
       // The browser needs an absolute http(s) URL: the configured `relayUrl` is a
       // `ws(s)://` tunnel endpoint it cannot open, and the approval page sits
       // under the relay's admin base prefix, which the relay reports as a path.
@@ -318,6 +341,37 @@ export function registerSettingsRoutes(
     }
   })
 
+  // 重新拉取 relay 下发的 frpc 配置模板并重启 frpc。
+  //
+  // 存在的理由：配置模板由 **relay** 生成（代理名、虚拟域名、token、tcpMux 等），
+  // 插件原先只在「重新绑定」时才会重拉。于是 relay 升级后改了模板，已绑定的机器
+  // 会一直用旧配置运行，且没有任何入口更新它——症状是「relay 修好了，目标机没变」。
+  //
+  // 这里不加新的权限面：复用与其它设置路由相同的 fence（Host/Origin 栅栏 +
+  // 浏览器认证），只接受 POST，且不回传任何密钥。
+  register(RESYNC_PATH, async (req, res) => {
+    if (!fence(ctx, req, res)) return
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+    try {
+      // 未绑定时没有密钥可取，重拉必然失败；直接给出可操作的原因，
+      // 而不是让面板看到一个笼统的 500。
+      const stored = await readDeviceCredential(ctx)
+      if (stored === undefined) {
+        sendJson(res, 409, { error: 'not_bound' })
+        return
+      }
+      await deps.kick()
+      report('frpc config re-fetched from the relay; supervisor restarted')
+      sendJson(res, 200, { ok: true })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      report(`resync failed: ${message}`)
+      sendJson(res, 500, { error: 'resync_failed', message })
+    }
+  })
   report(
     'settings routes are registered outside the /api carrier and re-apply the ' +
       'Host/Origin fence plus browser authentication per request',

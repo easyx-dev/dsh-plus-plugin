@@ -29,12 +29,14 @@ import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { RemoteConfig } from './config.js'
 export { remoteConfigFields } from './config.js'
-import { relayTunnelUrl } from './bind.js'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { relayHttpBase } from './bind.js'
+import { FrpcSupervisor, resolveFrpcBinary } from './frpc-supervisor.js'
+import { type LocalProxyHandle, listenLocalDshProxy } from './local-dsh-proxy.js'
 import { registerSettingsRoutes } from './settings-routes.js'
 import { readDeviceCredential, readStoredRelayUrl, resolveStoredCredential } from './enroll.js'
-import { SUPPORTED_FRAMINGS, type Framing } from './protocol.js'
-import { TunnelClient, type TunnelState } from './tunnel.js'
-import { dialTunnel, type CredentialCarrier } from './websocket.js'
 
 /** How long the port fallback waits before giving up. */
 const PORT_POLL_TIMEOUT_MS = 10_000
@@ -42,35 +44,17 @@ const PORT_POLL_TIMEOUT_MS = 10_000
 /** How often the port fallback re-checks an unbound listener. */
 const PORT_POLL_INTERVAL_MS = 50
 
-/** Framing preference when the operator names one explicitly. */
-const FRAMING_CHOICES = {
-  /** Prefer binary data frames (production). */
-  hybrid: ['hybrid'],
-  /** Force base64 JSON data frames so a packet capture stays readable. */
-  json: ['json'],
-  /** Offer both, most preferred first. */
-  auto: SUPPORTED_FRAMINGS,
-} as const satisfies Record<string, readonly Framing[]>
+/**
+ * Credential-injecting listener for the frp data plane.
+ *
+ * Module-level because the supervisor outlives the activation that created it,
+ * and the settings panel needs to tear it down when the operator re-binds.
+ */
+let proxyHandle: LocalProxyHandle | undefined
 
 /** Write one diagnostic line to stderr, which the launcher surfaces verbatim. */
 function report(message: string): void {
   process.stderr.write(`[dsh-plus/remote] ${message}\n`)
-}
-
-/** One short line describing a tunnel state, for the log. */
-function describeState(state: TunnelState): string {
-  switch (state.phase) {
-    case 'idle':
-      return 'idle'
-    case 'connecting':
-      return `connecting (attempt ${String(state.attempt)})`
-    case 'open':
-      return `open (framing=${state.framing})`
-    case 'backoff':
-      return `backoff (attempt ${String(state.attempt)}, retry in ${String(state.retryInMs)}ms)`
-    default:
-      return 'unknown'
-  }
 }
 
 /**
@@ -120,85 +104,164 @@ async function resolvePort(ctx: Context): Promise<number | undefined> {
 }
 
 /**
- * Resolve the device credential, then dial the relay and keep retrying.
+ * Root directory of the bundled frpc binaries.
+ *
+ * Defaults to `<package>/assets/frpc`, which is where `scripts/fetch-frpc.mjs`
+ * puts them and where the published tarball carries them. `DSH_PLUS_FRPC_DIR`
+ * overrides it for a build that vendors binaries elsewhere.
+ *
+ * The path is derived from this module's own location, so it stays correct
+ * regardless of the working directory the DSH process was started from.
+ *
+ * @returns absolute path to the asset directory (existence not checked here;
+ *   `resolveFrpcBinary` decides).
+ */
+function frpcAssetDir(): string {
+  const env = process.env.DSH_PLUS_FRPC_DIR
+  if (env !== undefined && env !== '') return env
+  // import.meta.url points at the bundled dist/index.js inside the package.
+  return fileURLToPath(new URL('../assets/frpc', import.meta.url))
+}
+
+/**
+ * Start the frp data plane for this machine.
+ *
+ * Requires a bound device: the generated config carries the device key, and the
+ * relay only accepts a tunnel from a device it already knows. When the machine
+ * is not bound yet this returns undefined and the caller falls back, so a fresh
+ * install still activates (the operator binds from the settings panel).
  *
  * @param ctx - plugin context carrying the credential store.
- * @param config - validated plugin configuration.
- * @param port - the resolved loopback port.
- * @returns the started client (already dialing), so the caller can dispose/kick it.
+ * @param config - the effective configuration (relay URL already resolved).
+ * @param port - the local DSH listener port.
+ * @param binary - absolute path to frpc.
+ * @returns the running supervisor, or undefined when frp cannot start yet.
  */
-async function startTunnelResolvingCredential(
+async function startFrpDataPlane(
   ctx: Context,
   config: RemoteConfig,
   port: number,
-): Promise<TunnelClient> {
-  // A key pinned in configuration bypasses the credential store entirely.
-  let deviceKey = config.deviceKey
-
-  if (deviceKey === '') {
-    const outcome = await resolveStoredCredential(ctx)
-
-    if (outcome.kind === 'existing') {
-      report(`using the device key stored in the credential store (device ${outcome.deviceId})`)
-      deviceKey = outcome.deviceKey
-    } else {
-      // Not an error: the operator may be about to bind from the settings panel.
-      // The tunnel still starts and keeps retrying, so a key bound while running
-      // is picked up by the next dial without a restart.
-      report(
-        'no device credential yet: open Settings → Relay, enter the relay URL, ' +
-          'and click Sign in; the relay refuses the tunnel until then',
-      )
-    }
+  binary: string,
+): Promise<FrpcSupervisor | undefined> {
+  const credential =
+    config.deviceKey === ''
+      ? await readDeviceCredential(ctx)
+      : { deviceId: '', deviceKey: config.deviceKey }
+  if (credential === undefined || credential.deviceKey === '') {
+    report(
+      'no device credential yet, so no frp config can be built; ' +
+        'bind this machine from the settings panel to enable the frp data plane',
+    )
+    return undefined
   }
 
-  // One input serves two purposes: the HTTP base for binding and the WebSocket
-  // endpoint for dialing. Normalize the root path and http(s) here, otherwise a
-  // `WebSocket` dials the site root and fails the handshake forever (typing the
-  // site root is a perfectly reasonable thing for an operator to do).
-  const dialUrl = relayTunnelUrl(config.relayUrl)
-
-  report(
-    `dialing ${dialUrl} (framing=${config.framing}, ` +
-      `carrier=${config.credentialCarrier}, credential=${deviceKey === '' ? 'none' : 'present'})`,
-  )
-
-  // The key is read **per dial**, not captured once: the settings panel can bind
-  // this machine while the process is running, and that new key must be picked
-  // up by the next reconnect attempt without restarting DSH.
-  const resolveKey = async (): Promise<string> => {
-    if (config.deviceKey !== '') return config.deviceKey
-    if (deviceKey !== '') return deviceKey
-    const stored = await readDeviceCredential(ctx)
-    if (stored !== undefined) {
-      deviceKey = stored.deviceKey
-      report(`picked up the device key bound while running (device ${stored.deviceId})`)
-    }
-    return deviceKey
+  const authority = browserAuthority(config.relayUrl)
+  if (authority === undefined) {
+    report('relayUrl has no authority; cannot derive the frp public host')
+    return undefined
   }
 
-  const client = new TunnelClient({
+  // The relay mints the whole config (names, domains, token) so both ends agree;
+  // this half only fills in the port it alone knows.
+  const template = await fetchFrpTemplate(config.relayUrl, credential.deviceKey)
+  if (template === undefined) {
+    report('relay did not return an frp config (see the binding response for the reason)')
+    return undefined
+  }
+  // frpc must target the credential proxy, not DSH directly: DSH would answer
+  // 401 to every request because no browser ever holds its cookie. The relay
+  // hands back a template with `__DSH_PORT__`; that placeholder is filled with
+  // the PROXY port, which is also what the listener binds.
+  proxyHandle = await listenLocalDshProxy({
     port,
-    dial: async () => {
-      const key = await resolveKey()
-      return dialTunnel({
-        url: dialUrl,
-        framings: FRAMING_CHOICES[config.framing],
-        carrier: config.credentialCarrier as CredentialCarrier,
-        ...(key === '' ? {} : { deviceKey: key }),
-        ...(config.deviceName === '' ? {} : { device: config.deviceName }),
-      })
-    },
-    offerFramings: FRAMING_CHOICES[config.framing],
-    ...(config.deviceName === '' ? {} : { device: config.deviceName }),
-    // Read lazily per dial: the token changes when the process restarts, and a
-    // reconnect must report the current one.
+    listenPort: 0,
+    authority,
     launchToken: () => readLaunchToken(ctx),
     report,
-    onState: (state) => report(`tunnel ${describeState(state)}`),
   })
-  client.start()
-  return client
+  report(`credential proxy listening on 127.0.0.1:${String(proxyHandle.port)}`)
+
+  const configText = template.replaceAll('__DSH_PORT__', String(proxyHandle.port))
+
+  const dir = config.frpcDir === '' ? defaultFrpcDir() : config.frpcDir
+  const supervisor = new FrpcSupervisor({
+    binary,
+    dir,
+    configText,
+    report,
+    onState: (state) => report(`frpc ${state.phase}`),
+  })
+  await supervisor.start()
+  return supervisor
+}
+
+/**
+ * Rebuild the frpc config text after a re-bind.
+ *
+ * Reuses the running credential proxy's port when there is one: frpc targets
+ * that port, and restarting frpc must not orphan it.
+ *
+ * @param ctx - plugin context carrying the credential store.
+ * @param config - the validated configuration.
+ * @returns config text, or undefined when it cannot be built.
+ */
+async function rebuildConfigText(
+  ctx: Context,
+  config: RemoteConfig,
+): Promise<string | undefined> {
+  const credential =
+    config.deviceKey === '' ? await readDeviceCredential(ctx) : { deviceKey: config.deviceKey }
+  if (credential === undefined || credential.deviceKey === '') return undefined
+  const template = await fetchFrpTemplate(config.relayUrl, credential.deviceKey)
+  if (template === undefined) return undefined
+  const port = proxyHandle?.port
+  if (port === undefined) return undefined
+  return template.replaceAll('__DSH_PORT__', String(port))
+}
+
+/**
+ * Ask the relay for this device's frp config template.
+ *
+ * The relay is the single source of truth for proxy names and virtual domains:
+ * duplicating those rules here would let the two ends drift, and drift shows up
+ * as "the tunnel is online but every page 404s".
+ *
+ * @param relayUrl - configured relay address.
+ * @param deviceKey - this machine's device key.
+ * @returns the template text, or undefined when the relay cannot provide one.
+ */
+async function fetchFrpTemplate(
+  relayUrl: string,
+  deviceKey: string,
+): Promise<string | undefined> {
+  try {
+    const response = await fetch(`${relayHttpBase(relayUrl)}/api/tunnel/frp/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceKey }),
+    })
+    if (!response.ok) {
+      report(`relay refused the frp config request (status ${String(response.status)})`)
+      return undefined
+    }
+    const body = (await response.json()) as { config?: unknown }
+    return typeof body.config === 'string' ? body.config : undefined
+  } catch (error) {
+    report(`could not fetch the frp config: ${error instanceof Error ? error.message : String(error)}`)
+    return undefined
+  }
+}
+
+/**
+ * Where `frpc.toml` lives when the operator does not override it.
+ *
+ * @returns an absolute path under the DSH home when known, else under the OS
+ *   temp directory (still 0700, so the key is not exposed to other users).
+ */
+function defaultFrpcDir(): string {
+  const home = process.env.DSH_HOME
+  const base = home === undefined || home === '' ? join(tmpdir(), 'dsh-plus-frp') : join(home, 'frp')
+  return base
 }
 
 /**
@@ -264,13 +327,6 @@ function checkConfiguration(config: RemoteConfig, ctx: Context): void {
     checkAuthorityTrusted(authority, ctx)
   }
 
-  if (config.credentialCarrier === 'header') {
-    report(
-      'deviceKey travels in the Authorization header, which Node supports via an ' +
-        'undici extension (docs/02 V9); set credentialCarrier: subprotocol if the ' +
-        'handshake is refused without reaching the relay',
-    )
-  }
 }
 
 /**
@@ -307,7 +363,7 @@ function checkAuthorityTrusted(authority: string, ctx: Context): void {
  * @param config - the remote module's slice of the validated configuration.
  */
 export function registerRemote(ctx: Context, config: RemoteConfig): void {
-  let client: TunnelClient | undefined
+  let frpc: FrpcSupervisor | undefined
   let stopped = false
   let starting: Promise<void> | undefined
 
@@ -324,7 +380,7 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
    * activation never created.
    */
   const startIfNeeded = async (): Promise<void> => {
-    if (stopped || client !== undefined) return
+    if (stopped || frpc !== undefined) return
     if (starting !== undefined) return starting
 
     starting = (async () => {
@@ -354,7 +410,22 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
         const effectiveConfig: RemoteConfig = { ...config, relayUrl: effectiveRelayUrl }
         checkConfiguration(effectiveConfig, ctx)
 
-        client = await startTunnelResolvingCredential(ctx, effectiveConfig, port)
+        // frp is the only data plane now: the built-in protocol client is gone
+        // (docs/08-frp-数据面方案.md §10). A missing binary is therefore a real
+        // problem, reported rather than silently downgraded.
+        const binary = resolveFrpcBinary(config.frpcPath, frpcAssetDir())
+        if (binary === undefined) {
+          report(
+            'no frpc binary found: the tunnel cannot start. Set frpcPath or put ' +
+              'frpc on PATH (the relay is unreachable until then)',
+          )
+          return
+        }
+
+        frpc = await startFrpDataPlane(ctx, effectiveConfig, port, binary)
+        if (frpc === undefined) {
+          report('frp data plane could not start; see the message above')
+        }
       } finally {
         starting = undefined
       }
@@ -365,23 +436,25 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
 
   registerSettingsRoutes(ctx, report, {
     currentRelayUrl: () => config.relayUrl,
-    currentState: () => ({
-      state: client?.getState(),
-      deniedReason: client?.getDeniedReason(),
-    }),
-    // Called after a key is bound. With a running client this reconnects
-    // immediately so the next dial reads the new key; without one (the common
-    // first-time path) it creates the client activation could not create.
+    currentState: () => ({ state: frpc?.getState(), deniedReason: undefined }),
+    // Called after a key is bound. The generated config carries the key, so the
+    // supervisor must be (re)started to pick it up.
     kick: async () => {
-      if (client === undefined) {
+      if (frpc === undefined) {
         await startIfNeeded()
         return
       }
-      client.kick()
+      // Re-binding changes the device key, which lives in `metadatas` — frpc can
+      // only pick that up by restarting, not by `reload`. Re-fetching the template
+      // also picks up any proxy-name change the relay made.
+      const rebuilt = await rebuildConfigText(ctx, config)
+      if (rebuilt !== undefined) await frpc.reconfigure(rebuilt)
     },
     disconnect: () => {
-      client?.dispose()
-      client = undefined
+      frpc?.dispose()
+      frpc = undefined
+      void proxyHandle?.close()
+      proxyHandle = undefined
     },
     deviceName: () => (config.deviceName === '' ? 'DSH' : config.deviceName),
   })
@@ -396,7 +469,9 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
   ctx.effect(
     () => () => {
       stopped = true
-      client?.dispose()
+      frpc?.dispose()
+      void proxyHandle?.close()
+      proxyHandle = undefined
     },
     'dsh-plus/remote: tunnel lifetime',
   )

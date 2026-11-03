@@ -167,6 +167,27 @@ export function RelayPanel({ t }: RelayPanelProps): ReactNode {
     }
   }
 
+  /**
+   * Re-fetch the frpc config from the relay and restart frpc.
+   *
+   * Needed when the relay's template changes (proxy naming, TLS options, and so
+   * on): the supervisor otherwise keeps running the config it was started with,
+   * which makes a relay-side fix appear to have no effect on this machine.
+   */
+  const resync = async (): Promise<void> => {
+    setError('')
+    setBusy(true)
+    try {
+      await callHost('frpc/resync', {})
+      setStatus(t('resynced'))
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   /** Tunnel phase → one line of copy. */
   const tunnelLine = (): string => {
     if (!bound) return ''
@@ -217,6 +238,16 @@ export function RelayPanel({ t }: RelayPanelProps): ReactNode {
           <button
             type="button"
             disabled={busy}
+            onClick={() => { void resync() }}
+            style={{ padding: '6px 14px', cursor: busy ? 'default' : 'pointer' }}
+          >
+            {t('resync')}
+          </button>
+        )}
+        {bound && (
+          <button
+            type="button"
+            disabled={busy}
             onClick={() => { void unbind() }}
             style={{ padding: '6px 14px', cursor: busy ? 'default' : 'pointer' }}
           >
@@ -240,6 +271,7 @@ export function RelayPanel({ t }: RelayPanelProps): ReactNode {
         <p style={{ color: 'var(--dsw-alias-state-error-primary)', fontSize: 13, marginTop: 8 }}>{error}</p>
       )}
       <p style={{ fontSize: 12, opacity: 0.7, marginTop: 12 }}>{t('hint')}</p>
+      <p style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>{t('resyncHint')}</p>
       <p style={{ fontSize: 12, opacity: 0.7, marginTop: 4 }}>{t('unbindHint')}</p>
     </div>
   )

@@ -94,6 +94,13 @@ export interface BindIdentity {
   readonly deviceName?: string
   readonly platform?: string
   readonly dshVersion?: string
+  /**
+   * 本机安装标识（见 `resolveInstallationId`）。
+   *
+   * relay 据此判断「这台机器之前绑定过，应复用原设备」，从而让 `/d/<id>/`
+   * 地址在重绑后保持稳定。缺省时退化为一律新建设备。
+   */
+  readonly installationId?: string
 }
 
 /** A binding that the operator has yet to approve. */
@@ -137,6 +144,9 @@ export async function startBind(
       ...(identity.deviceName === undefined ? {} : { deviceName: identity.deviceName }),
       platform: identity.platform ?? process.platform,
       ...(identity.dshVersion === undefined ? {} : { dshVersion: identity.dshVersion }),
+      ...(identity.installationId === undefined
+        ? {}
+        : { installationId: identity.installationId }),
     }),
     signal: AbortSignal.timeout(20_000),
   })

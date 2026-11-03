@@ -31,6 +31,7 @@
  */
 
 import { build } from 'esbuild'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -73,6 +74,28 @@ const HOST_EXTERNAL = [
 function fail(message) {
   process.stderr.write(`build: ${message}\n`)
   process.exit(1)
+}
+
+// ---------------------------------------------------------------------------
+// frpc binaries
+// ---------------------------------------------------------------------------
+// The Host bundle is useless without a binary: `frpc-supervisor` needs one to
+// start the tunnel, and the plugin has no built-in protocol any more. So the
+// build guarantees the shipped platforms are present rather than discovering the
+// gap at runtime on a user's machine.
+const frpcAssets = resolve(packageDir, 'assets/frpc')
+const frpcPlatforms = ['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64']
+const missing = frpcPlatforms.filter(
+  (platform) => !existsSync(resolve(frpcAssets, platform, 'frpc')),
+)
+if (missing.length > 0) {
+  process.stderr.write(
+    `build: fetching frpc binaries (${missing.join(', ')} missing)\n`,
+  )
+  const { execFileSync } = await import('node:child_process')
+  execFileSync(process.execPath, [resolve(packageDir, 'scripts/fetch-frpc.mjs')], {
+    stdio: 'inherit',
+  })
 }
 
 // ---------------------------------------------------------------------------

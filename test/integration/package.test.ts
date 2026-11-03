@@ -6,8 +6,15 @@ import { runProcess } from '../helpers/process.ts'
 import { makeTempDir, removeDir } from '../helpers/temp.ts'
 
 const pkgDir = fileURLToPath(new URL('../../dsh-plus', import.meta.url))
+// Kept in sorted order: the assertion compares against a sorted `tar tzf`.
 const expectedFiles = [
   'package/README.md',
+  // The frpc binaries are platform assets the Host half ships alongside its
+  // bundle; all four supported platforms are expected in a release tarball.
+  'package/assets/frpc/darwin-arm64/frpc',
+  'package/assets/frpc/darwin-x64/frpc',
+  'package/assets/frpc/linux-arm64/frpc',
+  'package/assets/frpc/linux-x64/frpc',
   'package/cordis.patch.yml',
   'package/dist/client.js',
   'package/dist/index.js',

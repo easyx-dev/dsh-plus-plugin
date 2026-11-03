@@ -9,6 +9,11 @@ dsh-plus/node_modules/
 packages/*/node_modules/
 node_modules/
 
+# frpc binaries fetched at pack time (~15 MB each, pinned by FRP_VERSION).
+# Run `npm run fetch:frpc -w @easyx/dsh-plus` to materialise them; they are never
+# committed, and `prepack` fetches them if missing.
+dsh-plus/assets/frpc/
+
 # Playwright state/artifacts and logs
 test/e2e/.state.json
 test-results/

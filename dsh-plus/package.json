@@ -13,6 +13,7 @@
   "files": [
     "dist/index.js",
     "dist/client.js",
+    "assets/frpc/",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -40,6 +41,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "fetch:frpc": "node scripts/fetch-frpc.mjs",
     "prepack": "node scripts/build.mjs"
   },
   "peerDependencies": {

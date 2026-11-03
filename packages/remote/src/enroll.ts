@@ -149,3 +149,47 @@ export async function storeDeviceCredential(
 export async function clearDeviceCredential(ctx: Context): Promise<void> {
   await ctx.credentials.deleteRecord(DEVICE_CREDENTIAL_KEY)
 }
+/**
+ * 凭据库中的键：`dsh-plus/installation`。与设备凭据**分开存**，
+ * 因此解除绑定不会连带删掉它——重绑时仍能认出「还是这台机器」。
+ */
+export const INSTALLATION_KEY = credentialKey('dsh-plus', 'installation')
+
+/**
+ * 读取本机的安装标识；不存在时生成一个并持久化。
+ *
+ * ## 为什么需要它
+ *
+ * 没有它时，每次重新绑定都会在 relay 上新建一台设备（新 UUID），于是
+ * `/d/<id>/` 地址会变、管理端也堆出一串同名的幽灵设备。
+ *
+ * ## 为什么不用硬件指纹
+ *
+ * 指纹会随网卡/容器/迁移而变，却不会在「机器转手或重装」时变，语义正好相反；
+ * 而且硬件 UUID 发给服务端长期保存属于不可撤销的隐私标签。
+ * 随机 UUID + 我们自己控制的存储，稳定性与「删了就是新设备」都成立。
+ *
+ * @param ctx - 插件上下文。
+ * @returns 稳定的安装标识（UUID）。
+ */
+export async function resolveInstallationId(ctx: Context): Promise<string> {
+  const existing = await ctx.credentials.readRecord(INSTALLATION_KEY)
+  if (existing !== undefined && existing.kind === 'grant') {
+    const payload = existing.payload as { installationId?: unknown } | null
+    if (
+      payload !== null &&
+      typeof payload === 'object' &&
+      typeof payload.installationId === 'string' &&
+      payload.installationId !== ''
+    ) {
+      return payload.installationId
+    }
+  }
+
+  const installationId = crypto.randomUUID()
+  await ctx.credentials.modifyRecord(INSTALLATION_KEY, async () => ({
+    kind: 'grant',
+    payload: { version: 1, installationId, createdAt: new Date().toISOString() },
+  }))
+  return installationId
+}
