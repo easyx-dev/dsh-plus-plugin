@@ -202,8 +202,8 @@ export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyPr
               status={repository}
               sessionId={sessionId}
               signal={signal}
-              expanded={state.expanded}
-              onToggle={key => { store.toggleDir(key) }}
+              collapsed={state.collapsed}
+              onToggle={key => { store.toggleCollapsed(key) }}
               onSelect={openFile}
               t={t}
             />

@@ -7,8 +7,8 @@
 > 📌 **本仓库只是方案的一半**：公网侧的 relay（隧道服务端 + 管理端）是同级目录的独立仓库 [`../dsh-plus-relay`](../dsh-plus-relay)。两者由伞仓库 `dsh-super` 组织，跨仓库的现状核对与文档漂移清单在其 `docs/` 下。
 
 > 📦 **本仓库只代表一个插件**：插件名 `dsh-plus`，发布包 `@easyx/dsh-plus`。仓库根目录的
-> `dsh-plus/` 是插件主入口（唯一发布目标）；隧道与 Git 面板是它内部的两个同级模块
-> `@dsh-plus/remote`、`@dsh-plus/git-diff`（`private: true`，构建时内联进主包）。
+> `dsh-plus/` 是插件主入口（唯一发布目标）；出站隧道、Git 面板、`.agents` 命令桥是它内部的三个同级模块
+> `@dsh-plus/remote`、`@dsh-plus/git-diff`、`@dsh-plus/agent-commands`（`private: true`，构建时内联进主包）。
 
 ## 文档
 
@@ -31,6 +31,8 @@ dsh-plus/                  ★ 插件主入口 / 唯一发布包（@easyx/dsh-pl
 packages/
   remote/                  私有模块：隧道 + Relay 设置页（源码 src/，测试产物 dist/）
   git-diff/                私有模块：Git 改动树 / 历史 / 对比（同上）
+  agent-commands/          私有模块：`.agents/{commands,prompts}` → `/` 斜杠命令（仅 Host）
+  markdown-ext/            私有模块：对话区 mermaid 渲染增强（仅 client）
 test/                      Vitest 测试：unit（纯逻辑）+ integration（真实 DSH / relay）
 package.json               根 workspace（npm workspaces；构建/打包/测试脚本）
 tsconfig.{base,host,client,test}.json
@@ -77,8 +79,35 @@ bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/work
 | 第 2c 步 | 硬化（强制 HTTPS/HSTS、路径分类） | ✅ 10/10 通过 |
 | 第 3 步 | 客户端半边的设置页 UI（点登录 → relay 管理端账号授权） | ✅ 代码完成，实测可挂载 |
 | 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ✅ 代码完成，`git-panel` 测试全通 |
+| 第 5 步 | 对话区 Markdown 增强（mermaid 围栏 → 图表） | ✅ 代码完成，`markdown-enhance` 3/3 通过 |
 
 > 进度数字是各阶段测试的检查项。第 2b/2c 步的**代码**已完成并实测通过；其中 2b 的「设备管理页」在 relay 仓。
+
+### 第 5 步：对话区 mermaid 渲染
+
+助手回复里的 \`\`\`mermaid 围栏渲染成可交互图表：代码/图表切换、全屏缩放平移、下载 SVG，
+跟随明暗主题与界面语言。方案与实测依据见 [docs/09](./docs/09-对话区-mermaid-渲染增强方案.md)。
+
+首先借鉴了内部项目 **ucode** 的既有实现（`packages/ui/src/business/markdown/mermaid/`）：
+主题不是套 mermaid 内建配色，而是把 `--dsw-alias-*` 语义 token 采样成 `rgb()` 填进
+`themeVariables`；卡片**不设自己的标题栏**（平台已有一条表头，再叠一条就是两层头），
+四个控件改为**卡片外**的右上角 hover 淡入（触屏常驻），与 ucode 的 `HOVER_ACTION_CLASS` 同一口径——
+放在卡片内会盖住宽图右侧的节点。**双击图**等同「全屏」（ucode 的 `md-mermaid` 也是这个手势），
+按钮保留给可发现性与键盘用户。
+
+三条要知道的实现取舍：
+
+| 取舍 | 原因 |
+|---|---|
+| **DOM 后处理，不是插槽** | DSH 没有围栏级渲染钩子：info string 不进 DOM、平台模块表冻结、最细的槽位只到 `conversation.chat.node`（实测 F1–F4） |
+| **卡片"盖住"原代码块而非替换** | 平台节点保持同一 DOM 身份，React 跨「流式→定稿」切换不会重建，图不会闪 |
+| **识别用 Mermaid 自己的 parse()** | 首词嗅探会把 `graph = new Graph()` / `pie = 3.14` 这类普通代码劫持成报错卡片（本文档 §4 有对照实测） |
+
+运行时以懒加载分块交付（`dist/client.mermaid.js`，3.3MB / gzip 936KB），
+**不注册任何 host 路由**——分块走 DSH 自己的 `/plugins/`，不破坏 `docs/02` V3 的栅栏约定。
+
+> ⚠️ 依赖平台内部 DOM 契约（`.md-code-block`、`[data-code-block-banner]`、`[data-code-block-content]`）。
+> `test/integration/markdown-enhance.test.ts` 是这条契约的唯一护栏：平台改版会让增强静默失效。
 
 ### 第 4 步：工作台 Git（右栏标签）
 
@@ -87,10 +116,10 @@ DSH 里没有「工作台」容器，所以 Git 做成了**右侧面板的一个
 
 | 能力 | 说明 |
 |---|---|
-| 改动树 | `git status` 四桶 → 已暂存 / 未暂存两组 + 子模块节点，按目录折叠成树，带增删数与状态字母 |
+| 改动树 | `git status` 四桶 → 已暂存 / 未暂存两组 + 子模块节点，按目录折成树，带增删数与状态字母；**默认全展开**（目录、子模块及其内部目录都是），点一行才收起 |
 | 历史 | `git log` 分页；提交行同样是**下拉展开**（就地看提交信息与变更文件，不做列表↔详情切换） |
 | diff | **面板里不画**：点文件在右栏**开一个对比标签页**，样式与操作对齐 DSH 自带对比页（单栏/并排、双行号、换行开关、词法高亮、并排双栏同步滚动） |
-| 子模块 | 树里的**下拉展开**（不是导航跳转），展开后缩进显示该仓库自己的改动；分开显示「指针已更新」与「有未提交改动」 |
+| 子模块 | 树里的**下拉展开**（不是导航跳转），**默认展开**，缩进显示该仓库自己的改动；分开显示「指针已更新」与「有未提交改动」 |
 | 页头控件 | 产品同款 split-button pill：改动/历史两段一个 pill，刷新一个 pill；标签页名「代码改动」、图标与指南同一份 artwork |
 
 三条「别重造」：**一次对比就是一个标签页**（DSH 本来就是这么看改动的；地址带整份身份，

@@ -2,7 +2,7 @@
   "name": "dsh-plus-workspace",
   "version": "0.0.0",
   "private": true,
-  "description": "dsh-plus monorepo: one DSH plugin (tunnel + Git panel) assembled from private modules.",
+  "description": "dsh-plus monorepo: one DSH plugin (tunnel + Git panel + .agents commands) assembled from private modules.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -17,7 +17,7 @@
     "typecheck:client": "tsc -p tsconfig.client.json",
     "typecheck:tests": "tsc -p tsconfig.test.json",
     "build": "npm run typecheck && npm run build:modules && npm run build:main",
-    "build:modules": "npm run build -w @dsh-plus/remote -w @dsh-plus/git-diff",
+    "build:modules": "npm run build -w @dsh-plus/remote -w @dsh-plus/git-diff -w @dsh-plus/agent-commands",
     "build:main": "npm run build -w @easyx/dsh-plus",
     "pack": "npm run build && mkdir -p dist && npm pack -w @easyx/dsh-plus --pack-destination ./dist",
     "test": "npm run test:unit && npm run test:integration",
@@ -46,6 +46,7 @@
     "@types/react": "^18.3.31",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.25.12",
+    "mermaid": "^11.17.2",
     "typescript": "~5.9",
     "vitest": "^3.2.7",
     "ws": "^8.22.0"

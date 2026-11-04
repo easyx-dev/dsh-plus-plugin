@@ -17,6 +17,7 @@ const expectedFiles = [
   'package/assets/frpc/linux-x64/frpc',
   'package/cordis.patch.yml',
   'package/dist/client.js',
+  'package/dist/client.mermaid.js',
   'package/dist/index.js',
   'package/package.json',
 ]

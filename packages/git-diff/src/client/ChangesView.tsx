@@ -27,6 +27,19 @@
  * commit to record in the parent) and whether its own working tree is dirty
  * (nothing to record here). Collapsing those into one "modified" would lose the
  * only thing a reader needs to decide what to do next, so both are drawn.
+ *
+ * ## The tree starts open
+ *
+ * Every node — a directory, or a submodule and the directories inside it — is
+ * drawn open until the reader closes it. The panel was opened to answer "what
+ * changed", and a tree that starts folded answers it with a row per directory
+ * instead of a row per file; the reader would be clicking to reveal the very
+ * thing they came for. What that costs is bounded: a change set is small by
+ * nature, and a submodule's own state is read once per node, when the panel
+ * mounts rather than on a click.
+ *
+ * The open state therefore lives as a set of *closed* keys: the default is not a
+ * value to store, and a session that has closed nothing stores nothing.
  */
 
 import { useEffect, useMemo, useState } from 'react'
@@ -108,17 +121,23 @@ function FileRow({ file, scope, onSelect, t }: {
   )
 }
 
-/** One node's rows, recursing into expanded directories. */
-function Node({ node, scope, expanded, onToggle, onSelect, t }: {
+/**
+ * One node's rows, recursing into directories.
+ *
+ * A directory is open unless the reader closed it: the change list is short and
+ * the question the panel answers is "what changed", which a fully folded tree
+ * answers with a row per directory instead of a row per file.
+ */
+function Node({ node, scope, collapsed, onToggle, onSelect, t }: {
   readonly node: ChangeNode<GitFileChange>;
   readonly scope: string | undefined;
-  readonly expanded: ReadonlySet<string>;
+  readonly collapsed: ReadonlySet<string>;
   readonly onToggle: (path: string) => void;
   readonly onSelect: (file: GitFileChange, scope: string | undefined) => void;
   readonly t: TranslateNS<'dshGit'>;
 }): ReactNode {
   if (node.file !== undefined) return <FileRow file={node.file} scope={scope} onSelect={onSelect} t={t} />
-  const open = expanded.has(keyOf(scope, node.path))
+  const open = !collapsed.has(keyOf(scope, node.path))
   return (
     <li className="dpg-item">
       <button
@@ -136,7 +155,7 @@ function Node({ node, scope, expanded, onToggle, onSelect, t }: {
       {open && (
         <ul className="dpg-level">
           {node.children.map(child => (
-            <Node key={child.path} node={child} scope={scope} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
+            <Node key={child.path} node={child} scope={scope} collapsed={collapsed} onToggle={onToggle} onSelect={onSelect} t={t} />
           ))}
         </ul>
       )}
@@ -152,21 +171,23 @@ function Node({ node, scope, expanded, onToggle, onSelect, t }: {
  *
  * @param scope - the submodule the path lives in, or `undefined` for the root.
  * @param path - the repository-relative path.
- * @returns the key to store in the expanded set.
+ * @returns the key to store in the closed set.
  */
 function keyOf(scope: string | undefined, path: string): string {
   return scope === undefined ? path : scope + '/' + path
 }
 
 /**
- * Read one submodule's own working state, once, when its node is first opened.
+ * Read one submodule's own working state, once, when its node is first drawn.
  *
- * The read happens on demand rather than up front: a repository with a dozen
- * submodules should not pay for a dozen repository reads every time the panel
- * refreshes, and the answers are only wanted for the nodes the reader opened.
+ * Nodes start open, so this read happens as the panel mounts rather than on a
+ * click; what it deliberately does *not* do is repeat on every refresh, because
+ * a repository with a dozen submodules would then pay for a dozen repository
+ * reads each time the tree reloads. A node the reader has closed keeps its answer
+ * for when they reopen it.
  *
  * @param path - the submodule's repository-relative path.
- * @param open - whether the node is expanded.
+ * @param open - whether the node is drawn open.
  * @param sessionId - the Session the panel belongs to.
  * @param signal - the panel's lifetime.
  * @returns the read's state, starting idle.
@@ -199,12 +220,12 @@ function useSubmoduleStatus(
 }
 
 /** One submodule: a repository inside this one, opened in place. */
-function SubmoduleNode({ submodule, scope, depth, expanded, onToggle, onSelect, sessionId, signal, t }: {
+function SubmoduleNode({ submodule, scope, depth, collapsed, onToggle, onSelect, sessionId, signal, t }: {
   readonly submodule: GitSubmodule;
   /** The submodule this one is nested in, for keying and for the diff address. */
   readonly scope: string | undefined;
   readonly depth: number;
-  readonly expanded: ReadonlySet<string>;
+  readonly collapsed: ReadonlySet<string>;
   readonly onToggle: (path: string) => void;
   readonly onSelect: (file: GitFileChange, scope: string | undefined) => void;
   readonly sessionId: string;
@@ -215,7 +236,9 @@ function SubmoduleNode({ submodule, scope, depth, expanded, onToggle, onSelect, 
   // submodule contributes its whole path, not just its own name.
   const here = scope === undefined ? submodule.path : scope + '/' + submodule.path;
   const key = keyOf(scope, submodule.path)
-  const open = expanded.has(key)
+  // Submodules are open by default too: a repository inside this one is part of
+  // the same change set, and hiding it behind a click would hide its files.
+  const open = !collapsed.has(key)
   const inner = useSubmoduleStatus(here, open, sessionId, signal)
   // The two facts are independent, and each has its own word: the pointer moved
   // is a change to record in the parent, uncommitted work inside is not.
@@ -246,7 +269,7 @@ function SubmoduleNode({ submodule, scope, depth, expanded, onToggle, onSelect, 
               ? <p className="dpg-note dpg-noteError">{failureMessage(inner.error)}</p>
               : inner.kind !== 'ready'
                 ? <p className="dpg-note">{t('status.loading')}</p>
-                : <TreeOf status={inner.value} scope={here} depth={depth + 1} expanded={expanded} onToggle={onToggle} onSelect={onSelect} sessionId={sessionId} signal={signal} t={t} />}
+                : <TreeOf status={inner.value} scope={here} depth={depth + 1} collapsed={collapsed} onToggle={onToggle} onSelect={onSelect} sessionId={sessionId} signal={signal} t={t} />}
         </div>
       )}
     </li>
@@ -289,11 +312,11 @@ function GroupLabel({ label, totals, count }: {
  * @param props - the state, which node it belongs to, and the tree's callbacks.
  * @returns the groups, or the clean-tree note.
  */
-function TreeOf({ status, scope, depth, expanded, onToggle, onSelect, sessionId, signal, t }: {
+function TreeOf({ status, scope, depth, collapsed, onToggle, onSelect, sessionId, signal, t }: {
   readonly status: GitStatusPayload;
   readonly scope: string | undefined;
   readonly depth: number;
-  readonly expanded: ReadonlySet<string>;
+  readonly collapsed: ReadonlySet<string>;
   readonly onToggle: (path: string) => void;
   readonly onSelect: (file: GitFileChange, scope: string | undefined) => void;
   readonly sessionId: string;
@@ -318,7 +341,7 @@ function TreeOf({ status, scope, depth, expanded, onToggle, onSelect, sessionId,
           <GroupLabel label={t(group.label)} totals={totals} />
           <ul className="dpg-level">
             {tree.children.map(child => (
-              <Node key={child.path} node={child} scope={scope} expanded={expanded} onToggle={onToggle} onSelect={onSelect} t={t} />
+              <Node key={child.path} node={child} scope={scope} collapsed={collapsed} onToggle={onToggle} onSelect={onSelect} t={t} />
             ))}
           </ul>
         </section>
@@ -336,7 +359,7 @@ function TreeOf({ status, scope, depth, expanded, onToggle, onSelect, sessionId,
                 submodule={submodule}
                 scope={scope}
                 depth={depth}
-                expanded={expanded}
+                collapsed={collapsed}
                 onToggle={onToggle}
                 onSelect={onSelect}
                 sessionId={sessionId}
@@ -358,7 +381,8 @@ export interface ChangesViewProps {
   readonly status: GitStatusPayload | undefined;
   readonly sessionId: string;
   readonly signal: AbortSignal;
-  readonly expanded: ReadonlySet<string>;
+  /** The nodes the reader closed; everything else is open. */
+  readonly collapsed: ReadonlySet<string>;
   readonly onToggle: (key: string) => void;
   readonly onSelect: (file: GitFileChange, scope: string | undefined) => void;
   readonly t: TranslateNS<'dshGit'>;
@@ -370,7 +394,7 @@ export interface ChangesViewProps {
  * @param props - the state, the tree's open nodes, and copy.
  * @returns the tree, or the clean-tree note.
  */
-export function ChangesView({ status, sessionId, signal, expanded, onToggle, onSelect, t }: ChangesViewProps): ReactNode {
+export function ChangesView({ status, sessionId, signal, collapsed, onToggle, onSelect, t }: ChangesViewProps): ReactNode {
   if (status === undefined) return <p className="dpg-note" data-git-changes="loading">{t('status.loading')}</p>
   return (
     <div data-git-changes="tree">
@@ -378,7 +402,7 @@ export function ChangesView({ status, sessionId, signal, expanded, onToggle, onS
         status={status}
         scope={undefined}
         depth={0}
-        expanded={expanded}
+        collapsed={collapsed}
         onToggle={onToggle}
         onSelect={onSelect}
         sessionId={sessionId}

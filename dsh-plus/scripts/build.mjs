@@ -183,6 +183,79 @@ const clientSize = (await readFile(clientOutput)).byteLength
 if (clientSize === 0) fail('client.js is empty')
 
 // ---------------------------------------------------------------------------
+// Browser chunk: the Mermaid runtime
+// ---------------------------------------------------------------------------
+// The runtime is a three-megabyte browser dependency that most conversations
+// never need, so it ships as a package-local chunk instead of entering the
+// startup bundle. The platform's loader fetches it when the client bootstrap
+// calls `require.async` (see `packages/markdown-ext/src/client/lazy.ts`).
+//
+// The chunk carries the same `__ModuleLoader__` envelope plus one field:
+// `chunk` names the file, which is what makes the loader register it under
+// `<plugin-id>/<file-name>` instead of replacing the plugin's own factory.
+const chunkName = 'client.mermaid.js'
+const runtime = await build({
+  entryPoints: [resolve(packageDir, 'src/client/runtime-entry.ts')],
+  bundle: true,
+  write: false,
+  format: 'cjs',
+  platform: 'browser',
+  target: 'es2022',
+  charset: 'utf8',
+  define: { 'process.env.NODE_ENV': '"production"' },
+  legalComments: 'none',
+  logLevel: 'silent',
+  minify: true,
+})
+
+const runtimeChunk = runtime.outputFiles?.[0]
+if (runtimeChunk === undefined) fail('esbuild produced no Mermaid runtime output')
+
+const runtimeBody = runtimeChunk.text
+for (const forbidden of ['require("node:', "require('node:", 'import.meta']) {
+  if (runtimeBody.includes(forbidden)) {
+    fail('the Mermaid runtime chunk references a Node-only construct (' + forbidden + ')')
+  }
+}
+// A chunk must be self-contained: the loader cannot resolve a relative
+// `client*.js` dependency from inside one.
+if (/require\(\s*["']\.\/client[\w.-]*\.js["']\s*\)/.test(runtimeBody)) {
+  fail('the Mermaid runtime chunk requires another package-local chunk')
+}
+
+const runtimeWrapper = 'window.__ModuleLoader__.load({\n' +
+  '  id: ' + JSON.stringify(PLUGIN_ID) + ',\n' +
+  '  chunk: ' + JSON.stringify(chunkName) + ',\n' +
+  '  factory(require) {\n' +
+  '    var module = { exports: {} };\n' +
+  '    var exports = module.exports;\n' +
+  '    (function (module, exports, require) {\n' +
+  runtimeBody + '\n' +
+  '    })(module, exports, require);\n' +
+  '    return module.exports;\n' +
+  '  },\n' +
+  '});\n'
+
+const runtimeOutput = resolve(packageDir, 'dist', chunkName)
+await writeFile(runtimeOutput, runtimeWrapper, 'utf8')
+
+// The bootstrap names the chunk once, as a constant, and the loader validates
+// that name when it resolves the request. A rename on either side would only
+// surface as a runtime failure in a browser, so all three links are pinned:
+// the constant's value, the require.async that consumes it, and the chunk's
+// own declaration.
+if (!clientBody.includes('RUNTIME_CHUNK = "./' + chunkName + '"')) {
+  fail('client.js does not name the runtime chunk as ./' + chunkName)
+}
+if (!clientBody.includes('require.async(RUNTIME_CHUNK)')) {
+  fail('client.js does not request the runtime chunk through require.async')
+}
+if (!runtimeWrapper.includes('chunk: ' + JSON.stringify(chunkName))) {
+  fail('the runtime chunk does not declare its own chunk name')
+}
+process.stdout.write('build: wrote dist/' + chunkName + ' (' + String((await readFile(runtimeOutput)).byteLength) + ' bytes)\n')
+
+// ---------------------------------------------------------------------------
 // Manifest prerequisites
 // ---------------------------------------------------------------------------
 const patch = await readFile(resolve(packageDir, 'cordis.patch.yml'), 'utf8')

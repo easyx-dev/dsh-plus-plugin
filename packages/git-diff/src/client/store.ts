@@ -10,7 +10,7 @@
  * per-tab.
  *
  * What it holds is deliberately small: the working state, which nodes of the tree
- * the reader has opened, and which list is showing. Comparisons are *not* here —
+ * the reader has closed, and which list is showing. Comparisons are *not* here —
  * each one is its own tab, read and cached by the tab's own store, so this one
  * never grows with the number of files looked at.
  *
@@ -39,12 +39,15 @@ export interface GitState {
   readonly status: Load<GitStatusResult>
   readonly view: GitView
   /**
-   * The tree's open nodes, keyed by the repository they belong to.
+   * The tree's closed nodes, keyed by the repository they belong to.
    *
-   * A directory inside a submodule and one in the parent can share a name, so the
-   * key carries the submodule path rather than the relative path alone.
+   * A change set is small and the reason to open the panel is to see *what*
+   * changed, so the tree starts fully open and this set is the exception: a node
+   * is recorded here only after the reader closed it. Keying by the repository as
+   * well as the path matters because a directory inside a submodule and one in
+   * the parent can share a name.
    */
-  readonly expanded: ReadonlySet<string>
+  readonly collapsed: ReadonlySet<string>
 }
 
 /** Initial state for one Session. */
@@ -52,7 +55,7 @@ function initialState(): GitState {
   return {
     status: { kind: 'idle' },
     view: 'changes',
-    expanded: new Set<string>(),
+    collapsed: new Set<string>(),
   }
 }
 
@@ -123,13 +126,17 @@ export class GitStore implements ObservableSnapshot<GitState> {
   }
 
   /**
-   * Open or close one node of the tree — a directory or a submodule.
+   * Close or reopen one node of the tree — a directory or a submodule.
+   *
+   * The set holds the *closed* nodes, so a key that is present is the one being
+   * reopened.
+   *
    * @param key - the node's key, which carries the repository it belongs to.
    */
-  toggleDir(key: string): void {
-    const expanded = new Set(this.state.expanded)
-    if (expanded.has(key)) expanded.delete(key)
-    else expanded.add(key)
-    this.patch({ expanded })
+  toggleCollapsed(key: string): void {
+    const collapsed = new Set(this.state.collapsed)
+    if (collapsed.has(key)) collapsed.delete(key)
+    else collapsed.add(key)
+    this.patch({ collapsed })
   }
 }

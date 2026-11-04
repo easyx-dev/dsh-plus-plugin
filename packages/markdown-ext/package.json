@@ -1,0 +1,11 @@
+{
+  "name": "@dsh-plus/markdown-ext",
+  "version": "0.0.0",
+  "private": true,
+  "description": "dsh-plus module: Mermaid fenced-block enhancement for the conversation area.",
+  "type": "module",
+  "exports": {
+    "./client": "./src/client/index.tsx",
+    "./runtime": "./src/client/runtime.ts"
+  }
+}

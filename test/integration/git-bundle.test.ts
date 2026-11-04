@@ -68,19 +68,39 @@ function evaluateBundle(): Registration {
         factory = entry.factory
       },
     },
+    addEventListener() {},
+    removeEventListener() {},
   }
+  // The double only has to survive activation: the bundle mounts three modules
+  // now, and the Markdown enhancement builds a viewer, reads the theme attribute
+  // and installs a stylesheet on the way in. Anything it actually renders is
+  // covered by the browser suite, not here.
   const document = {
     querySelector: () => null,
-    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    querySelectorAll: () => [],
+    getElementById: () => null,
+    createElement: () => ({
+      dataset: {}, style: {}, classList: { add() {}, remove() {} },
+      setAttribute() {}, append() {}, appendChild() {}, addEventListener() {},
+      setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false,
+      remove() {},
+    }),
+    body: { hasAttribute: () => false, appendChild() {}, append() {} },
+    documentElement: { setAttribute() {}, getAttribute: () => null },
     head: { appendChild() {} },
     addEventListener() {},
     removeEventListener() {},
     visibilityState: 'visible',
   }
+  // Watchers the enhancement installs; nothing in this suite mutates the DOM.
+  const MutationObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  }
 
   // Evaluate the bundle exactly as the platform does.
-  new Function('window', 'document', 'module', 'exports', 'require', readFileSync(bundlePath, 'utf8'))(
-    window, document, { exports: {} }, {}, require,
+  new Function('window', 'document', 'module', 'exports', 'require', 'MutationObserver', readFileSync(bundlePath, 'utf8'))(
+    window, document, { exports: {} }, {}, require, MutationObserver,
   )
   if (factory === undefined) throw new Error('the bundle did not register a factory')
   const mod = factory(require)

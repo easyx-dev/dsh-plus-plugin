@@ -1,0 +1,13 @@
+{
+  "name": "@dsh-plus/agent-commands",
+  "version": "0.0.0",
+  "private": true,
+  "description": "dsh-plus module: project and user `.agents` commands exposed as DSH slash commands.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}
