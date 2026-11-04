@@ -40,6 +40,22 @@ export interface RelayInstance {
   stop(): Promise<void>
 }
 
+/**
+ * FRP settings the relay refuses to run without.
+ *
+ * `readFrpEnv()` answers 503 to `/api/tunnel/frp/config` when either is
+ * missing, and `/api/frp/hooks/<secret>` rejects every hook call when the
+ * shared secret is empty — so a relay started without these looks healthy on
+ * `/health` while no device can ever come online. They are part of the
+ * fixture's minimum viable environment, not an optional extra.
+ */
+const FRP_FIXTURE_ENV: Record<string, string> = {
+  // The frpc template is minted for this host; nothing dials it in these suites.
+  RELAY_PUBLIC_HOST: 'relay.test',
+  FRP_AUTH_TOKEN: 'test-auth-token',
+  FRP_HOOK_SECRET: 'test-hook-secret',
+}
+
 /** Build the environment a relay process and its fixture scripts share. */
 export function createRelayEnv(
   work: string,
@@ -47,6 +63,7 @@ export function createRelayEnv(
 ): Record<string, string | undefined> {
   return {
     ...process.env,
+    ...FRP_FIXTURE_ENV,
     ...(options.port === undefined ? {} : { PORT: String(options.port) }),
     LOG_LEVEL: 'warn',
     COOKIE_SECURE: 'false',

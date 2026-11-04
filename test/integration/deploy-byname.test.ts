@@ -54,14 +54,27 @@ describe.skipIf(!relayAvailable() || !dshAvailable())('deployment by package nam
     if (work !== undefined) await removeDir(work)
   })
 
-  it('loads by package name from the profile and reaches the tunnel', async () => {
-    await waitFor(() => dsh.stderr().includes('tunnel open'), {
-      label: 'tunnel open',
+  it('loads by package name from the profile and starts the frp data plane', async () => {
+    // What "loaded and wired" looks like since the data plane became frp: the
+    // plugin fetches the frpc config with the device key, listens with the
+    // credential proxy, and leaves a running frpc behind. `tunnel open` was the
+    // hand-written protocol's line and no longer exists; `credential=present`
+    // went with it.
+    //
+    // This suite deliberately does not bring up frps: it asserts the plugin's
+    // own half (config fetched, proxy listening, frpc spawned), not that a
+    // packet crossed a tunnel. `frpc-supervisor-live.test.ts` covers real
+    // frpc↔frps traffic.
+    await waitFor(() => dsh.stderr().includes('frpc running'), {
+      label: 'frpc running',
       timeoutMs: 70_000,
       intervalMs: 200,
     })
-    expect(dsh.stderr()).toContain('credential=present')
-    expect(dsh.stderr()).not.toMatch(/failed to import|ERR_MODULE_NOT_FOUND/)
+    const stderr = dsh.stderr()
+    expect(stderr).toContain('credential proxy listening on 127.0.0.1:')
+    expect(stderr).toContain('frpc started (pid ')
+    expect(stderr).not.toMatch(/failed to import|ERR_MODULE_NOT_FOUND/)
+    expect(stderr).not.toMatch(/no frpc binary found|relay did not return an frp config/)
     await delay(50)
   })
 })

@@ -11,6 +11,16 @@ describe('relayHttpBase', () => {
     expect(relayHttpBase('wss://relay.example/tunnel')).toBe('https://relay.example/tunnel')
     expect(relayHttpBase('http://127.0.0.1:7788/')).toBe('http://127.0.0.1:7788')
   })
+
+  it('keeps a stored tunnel endpoint path, so callers must resolve, not concatenate', () => {
+    // The base deliberately keeps `/tunnel` (the settings panel stores the
+    // endpoint the operator typed). Every caller therefore has to build its URL
+    // with `new URL('/api/...', base)`; `base + '/api/...'` would address
+    // `/tunnel/api/...` and 404. This test pins the base's behaviour so that
+    // contract is not "fixed" by mangling the path here.
+    const base = relayHttpBase('wss://relay.example/tunnel')
+    expect(new URL('/api/tunnel/frp/config', base).href).toBe('https://relay.example/api/tunnel/frp/config')
+  })
 })
 
 describe('relayTunnelUrl', () => {

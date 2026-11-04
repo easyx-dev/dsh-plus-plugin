@@ -108,11 +108,16 @@ describe('packed npm package', () => {
     expect(typeof mod.apply).toBe('function')
     expect(typeof mod.Config).toBe('function')
 
-    const cfg = new mod.Config({ relayUrl: 'wss://relay.example/tunnel', gitTimeoutMs: 1234 })
-    expect(cfg.relayUrl).toBe('wss://relay.example/tunnel')
+    // The sample value follows the current contract: `relayUrl` is the relay's
+    // site root now that the dedicated `/tunnel` endpoint is gone.
+    const cfg = new mod.Config({ relayUrl: 'https://relay.example', gitTimeoutMs: 1234 })
+    expect(cfg.relayUrl).toBe('https://relay.example')
     expect(cfg.gitTimeoutMs).toBe(1234)
     expect(cfg.gitEnabled).toBe(true)
-    expect(cfg.framing).toBe('auto')
+    // Assert fields that exist: `framing` and `dataPlane` went away with the
+    // hand-written frame protocol (docs/08-frp-数据面方案.md).
+    expect(cfg.frpcPath).toBe('')
+    expect(cfg.commandFilesEnabled).toBe(true)
     expect('enrollCode' in cfg).toBe(false)
   }, 180_000)
 })

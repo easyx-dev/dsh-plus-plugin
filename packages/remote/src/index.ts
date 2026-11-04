@@ -235,7 +235,13 @@ async function fetchFrpTemplate(
   deviceKey: string,
 ): Promise<string | undefined> {
   try {
-    const response = await fetch(`${relayHttpBase(relayUrl)}/api/tunnel/frp/config`, {
+    // Resolve the endpoint the way the bind flow does, with `new URL` against an
+    // absolute path. String concatenation is what broke this once: the operator
+    // may store the tunnel endpoint (`wss://host/tunnel`), and `base + path`
+    // then requests `/tunnel/api/tunnel/frp/config` — a 404 that reads like a
+    // relay bug rather than a URL bug.
+    const endpoint = new URL('/api/tunnel/frp/config', relayHttpBase(relayUrl))
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ deviceKey }),

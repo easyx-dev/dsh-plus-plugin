@@ -26,7 +26,7 @@ npm install @easyx/dsh-plus
     - id: dsh-plus
       name: '@easyx/dsh-plus'
       config:
-        relayUrl: 'wss://relay.example.com/tunnel'
+        relayUrl: 'https://relay.example.com'
         deviceName: 'home-server'
 - id: connection
   config:
@@ -37,18 +37,19 @@ npm install @easyx/dsh-plus
 
 ## 配置
 
-字段保持扁平，与旧版一致：
-
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `relayUrl` | `''` | relay 隧道端点，如 `wss://relay.example.com/tunnel` |
+| `relayUrl` | `''` | relay **站点根**，如 `https://relay.example.com`（不是 `wss://…/tunnel`——那个端点随自研协议删除了） |
 | `deviceKey` | `''` | 手工钉死的设备密钥（正常留空，走设置页绑定） |
 | `deviceName` | `''` | relay 日志里显示的名字 |
-| `framing` | `auto` | `auto` / `hybrid` / `json` |
-| `credentialCarrier` | `header` | `header` / `subprotocol` |
+| `frpcPath` | `''` | frpc 二进制路径；留空时按包内 `assets/frpc/<os>-<arch>` → `PATH` 查找 |
+| `frpcDir` | `''` | `frpc.toml` 存放目录，默认 `<DSH_HOME>/frp` |
 | `diagnosticProbeRoute` | `false` | 注册 `GET /dsh-plus-probe`（不受 Host/Origin 栅栏保护，仅排障） |
 | `gitEnabled` | `true` | 是否允许浏览器面板读取本机 Git 仓库 |
 | `gitTimeoutMs` | `10000` | 单条 git 命令的超时 |
+| `commandFilesEnabled` | `true` | 是否把 `.agents` 下的 Markdown 注册成 `/` 斜杠命令（另有 6 个 `commandFiles*` 细项，见插件仓库 `docs/10`） |
+
+> 完整字段与默认值以 `docs/02-代码现状核对.md` 的配置表为唯一出处。
 
 ## 注意
 
