@@ -1,8 +1,16 @@
 name: CI
 
+# 只在打 tag 时触发（v* 发布标签）。
+#
+# 改为 tag-only 的原因：推送 main 时跑全套（含 e2e 起真实 DSH + Chromium）会把
+# 每次提交都拖成 5 分钟以上的红灯来源，而插件是「装到目标机才生效」的产物，
+# 真正需要门禁的是可发布的版本。手动验证用「Run workflow」（workflow_dispatch），
+# 日常开发在本地跑 npm run typecheck / npm test。
 on:
   push:
-  pull_request:
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

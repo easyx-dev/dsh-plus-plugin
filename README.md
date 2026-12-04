@@ -65,7 +65,7 @@ npm run test:watch         # 开发时监听
 测试文件与覆盖见 [docs/05-工程约定.md](docs/05-工程约定.md) §6 与 `test/` 目录；
 集成测试使用隔离的 `DSH_HOME`、临时 SQLite 与临时 git 仓库，不触碰 `~/.dsh`。
 浏览器冒烟用系统 Chrome（`PLAYWRIGHT_CHANNEL=chromium` 可改用 Playwright 自带浏览器），验证 boot graph、
-bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/workflows/ci.yml) 分 `test` / `e2e` 两个 job。
+bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/workflows/ci.yml) 分 `test` / `e2e` 两个 job，**只在打 `v*` tag 时触发**（手动验证用 Run workflow）。
 
 ## 当前进度
 
