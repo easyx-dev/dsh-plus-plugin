@@ -145,15 +145,24 @@ jobs:
       # 配好就可以删掉 NPM_TOKEN。
       - name: 校验是否真的公开可见
         if: steps.check.outputs.skip != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION=$(node -p "require('./dsh-plus/package.json').version")
           if npm view "@easyx/dsh-plus@${VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
             echo "@easyx/dsh-plus@${VERSION} 已发布"
             exit 0
           fi
-          echo "::error::@easyx/dsh-plus@${VERSION} 没有出现在 npm 上——多半被降级成了暂存发布"
-          echo "处理：本地 `npm login --registry=https://registry.npmjs.org` 后"
-          echo "  `npm stage list --registry=https://registry.npmjs.org` 找到该版本，"
-          echo "  `npm stage approve <id> --registry=https://registry.npmjs.org` 用 2FA 批准；"
-          echo "长期方案是给这个包配置 Trusted Publishing，然后把 secret 换成 OIDC。"
+          echo "::error::@easyx/dsh-plus@${VERSION} 没有出现在 npm 上——被降级成了暂存发布"
+          # 暂存条目用同一个 token 就能查（stage list 不需要 2FA），把 stageId 打出来，
+          # 维护者本地 approve 时不用再猜。查不到也不影响下面的处置说明。
+          echo '--- 当前暂存条目'
+          npm stage list "@easyx/dsh-plus" --registry=https://registry.npmjs.org --json 2>&1 | head -c 2000 || true
+          echo
+          echo '--- 处置'
+          echo "本地 `npm login --registry=https://registry.npmjs.org` 后："
+          echo "  npm stage list @easyx/dsh-plus"
+          echo "  npm stage approve <0.${VERSION} 对应的 stageId>"
+          echo "彻底解法（配好后直发不再被降级，NPM_TOKEN 可以删）："
+          echo "  npm trust github @easyx/dsh-plus --repo easyx-dev/dsh-plus-plugin --file ci.yml --allow-publish --allow-stage-publish"
           exit 1

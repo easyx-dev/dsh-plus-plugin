@@ -1,11 +1,12 @@
 /**
  * dsh-plus — Host plugin entry.
  *
- * The published plugin is a thin composition: the outbound tunnel and the
- * `.agents` command bridge live in the private workspace modules
- * `@dsh-plus/remote` and `@dsh-plus/agent-commands`, and this file only merges
- * their config fields and mounts them. The build bundles the modules into this
- * entry, so an installed `@easyx/dsh-plus` is self-contained.
+ * The published plugin is a thin composition: the outbound tunnel, the
+ * `.agents` command bridge and the Git workbench live in the private workspace
+ * modules `@dsh-plus/remote`, `@dsh-plus/agent-commands` and
+ * `@dsh-plus/git-diff`, and this file only merges their config fields and mounts
+ * them. The build bundles the modules into this entry, so an installed
+ * `@easyx/dsh-plus` is self-contained.
  *
  * Design rules carried in from docs/05-工程约定.md:
  *
@@ -24,6 +25,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import Schema from '@deepseek-ai/schemastery'
 import { agentCommandsConfigFields, registerAgentCommands } from '@dsh-plus/agent-commands'
+import { gitConfigFields, registerGit } from '@dsh-plus/git-diff'
 import { registerRemote, remoteConfigFields } from '@dsh-plus/remote'
 
 /** Plugin name as it appears in loader diagnostics. */
@@ -41,11 +43,10 @@ export const name = 'dsh-plus'
  * with its own `ctx.inject`, so a composition with no command surface (a
  * headless run) still activates this plugin instead of being held back.
  *
- * `subprocess` was injected for the Git module; with it gone nothing in this
- * plugin spawns a process, so the service is no longer required (a profile
- * without it now activates instead of being held back).
+ * `subprocess` belongs to the Git workbench: git is spawned through the
+ * harness's own seam so the credential scrub and the output/time limits apply.
  */
-export const inject = ['webServer', 'credentials', 'connection']
+export const inject = ['webServer', 'credentials', 'connection', 'subprocess']
 
 /**
  * The plugin's configuration schema.
@@ -55,6 +56,7 @@ export const inject = ['webServer', 'credentials', 'connection']
  */
 export const Config = Schema.object({
   ...remoteConfigFields,
+  ...gitConfigFields,
   ...agentCommandsConfigFields,
 })
 
@@ -79,5 +81,6 @@ export function apply(ctx: Context, config: PluginConfig): void {
   )
 
   registerRemote(ctx, config)
+  registerGit(ctx, config)
   registerAgentCommands(ctx, config)
 }
