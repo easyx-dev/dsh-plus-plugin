@@ -8,7 +8,9 @@
 | 模块 | 作用 |
 |---|---|
 | `remote` | 出站隧道 + Relay 设备绑定设置页 |
-| `git-diff` | 右栏 Git 改动树 / 提交历史 / 对比标签页 |
+| `markdown-ext` | 对话区 Markdown 增强（mermaid 围栏 → 可交互图表） |
+
+> Git 改动树 / 历史 / 对比标签页（原 `git-diff` 模块）已移除：DSH 官方已提供该界面。
 
 ## 安装
 
@@ -45,8 +47,6 @@ npm install @easyx/dsh-plus
 | `frpcPath` | `''` | frpc 二进制路径；留空时按包内 `assets/frpc/<os>-<arch>` → `PATH` 查找 |
 | `frpcDir` | `''` | `frpc.toml` 存放目录，默认 `<DSH_HOME>/frp` |
 | `diagnosticProbeRoute` | `false` | 注册 `GET /dsh-plus-probe`（不受 Host/Origin 栅栏保护，仅排障） |
-| `gitEnabled` | `true` | 是否允许浏览器面板读取本机 Git 仓库 |
-| `gitTimeoutMs` | `10000` | 单条 git 命令的超时 |
 | `commandFilesEnabled` | `true` | 是否把 `.agents` 下的 Markdown 注册成 `/` 斜杠命令（另有 6 个 `commandFiles*` 细项，见插件仓库 `docs/10`） |
 
 > 完整字段与默认值以 `docs/02-代码现状核对.md` 的配置表为唯一出处。

@@ -85,8 +85,8 @@ describe('packed npm package', () => {
     const client = readFileSync(join(extract, 'package/dist/client.js'), 'utf8')
     expect(client).toContain('__ModuleLoader__.load')
     expect(client).toContain('id: "@easyx/dsh-plus"')
-    expect(client).toContain('dshGit')
     expect(client).toContain('dshRemote')
+    expect(client).not.toContain('dshGit')
     expect(client).not.toContain('require("node:')
   })
 
@@ -110,14 +110,16 @@ describe('packed npm package', () => {
 
     // The sample value follows the current contract: `relayUrl` is the relay's
     // site root now that the dedicated `/tunnel` endpoint is gone.
-    const cfg = new mod.Config({ relayUrl: 'https://relay.example', gitTimeoutMs: 1234 })
+    const cfg = new mod.Config({ relayUrl: 'https://relay.example', commandFilesMaxBytes: 4096 })
     expect(cfg.relayUrl).toBe('https://relay.example')
-    expect(cfg.gitTimeoutMs).toBe(1234)
-    expect(cfg.gitEnabled).toBe(true)
+    expect(cfg.commandFilesMaxBytes).toBe(4096)
     // Assert fields that exist: `framing` and `dataPlane` went away with the
-    // hand-written frame protocol (docs/08-frp-数据面方案.md).
+    // hand-written frame protocol (docs/08-frp-数据面方案.md), and the Git
+    // panel's `gitEnabled`/`gitTimeoutMs` with the module itself.
     expect(cfg.frpcPath).toBe('')
     expect(cfg.commandFilesEnabled).toBe(true)
     expect('enrollCode' in cfg).toBe(false)
+    expect('gitEnabled' in cfg).toBe(false)
+    expect('designEnabled' in cfg).toBe(false)
   }, 180_000)
 })

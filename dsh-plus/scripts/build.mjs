@@ -5,8 +5,8 @@
  * ## What it produces
  *
  *   - `dist/index.js` — the Host half, one ESM bundle. The private workspace
- *     modules `@dsh-plus/remote` and `@dsh-plus/git-diff` are inlined, so the
- *     installed package has no internal module dependencies.
+ *     modules `@dsh-plus/remote` and `@dsh-plus/agent-commands` are inlined, so
+ *     the installed package has no internal module dependencies.
  *   - `dist/client.js` — the one browser half, wrapped in the platform's
  *     `window.__ModuleLoader__.load` protocol.
  *

@@ -59,7 +59,7 @@ describeIfDsh('conversation markdown enhancement', () => {
   let browser: Browser
 
   beforeAll(async () => {
-    dsh = await startDsh({ config: { gitEnabled: false } })
+    dsh = await startDsh({ config: { diagnosticProbeRoute: false } })
     browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome', headless: true })
   }, 180_000)
 

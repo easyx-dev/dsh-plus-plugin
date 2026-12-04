@@ -1,12 +1,11 @@
 /**
  * dsh-plus — Host plugin entry.
  *
- * The published plugin is a thin composition: the outbound tunnel, the Git
- * panel, and the `.agents` command bridge live in the private workspace modules
- * `@dsh-plus/remote`, `@dsh-plus/git-diff`, and `@dsh-plus/agent-commands`, and
- * this file only merges their config fields and mounts them. The build bundles
- * the modules into this entry, so an installed `@easyx/dsh-plus` is
- * self-contained.
+ * The published plugin is a thin composition: the outbound tunnel and the
+ * `.agents` command bridge live in the private workspace modules
+ * `@dsh-plus/remote` and `@dsh-plus/agent-commands`, and this file only merges
+ * their config fields and mounts them. The build bundles the modules into this
+ * entry, so an installed `@easyx/dsh-plus` is self-contained.
  *
  * Design rules carried in from docs/05-工程约定.md:
  *
@@ -25,7 +24,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import Schema from '@deepseek-ai/schemastery'
 import { agentCommandsConfigFields, registerAgentCommands } from '@dsh-plus/agent-commands'
-import { gitConfigFields, registerGit } from '@dsh-plus/git-diff'
 import { registerRemote, remoteConfigFields } from '@dsh-plus/remote'
 
 /** Plugin name as it appears in loader diagnostics. */
@@ -35,15 +33,19 @@ export const name = 'dsh-plus'
  * Services the plugin needs.
  *
  * `webServer` / `credentials` / `connection` belong to the remote module (port,
- * device key, launch token and Host-fence diagnostics); `subprocess` belongs to
- * the Git module. Injecting them here waits for all of them before either module
- * mounts — in particular, a bound port is readable from `apply()` (docs/02 V1).
+ * device key, launch token and Host-fence diagnostics). Injecting them here waits
+ * for all of them before the module mounts — in particular, a bound port is
+ * readable from `apply()` (docs/02 V1).
  *
  * `commands` is deliberately NOT listed: the agent-commands module waits for it
  * with its own `ctx.inject`, so a composition with no command surface (a
  * headless run) still activates this plugin instead of being held back.
+ *
+ * `subprocess` was injected for the Git module; with it gone nothing in this
+ * plugin spawns a process, so the service is no longer required (a profile
+ * without it now activates instead of being held back).
  */
-export const inject = ['webServer', 'credentials', 'connection', 'subprocess']
+export const inject = ['webServer', 'credentials', 'connection']
 
 /**
  * The plugin's configuration schema.
@@ -53,7 +55,6 @@ export const inject = ['webServer', 'credentials', 'connection', 'subprocess']
  */
 export const Config = Schema.object({
   ...remoteConfigFields,
-  ...gitConfigFields,
   ...agentCommandsConfigFields,
 })
 
@@ -78,6 +79,5 @@ export function apply(ctx: Context, config: PluginConfig): void {
   )
 
   registerRemote(ctx, config)
-  registerGit(ctx, config)
   registerAgentCommands(ctx, config)
 }

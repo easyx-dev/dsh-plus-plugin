@@ -228,7 +228,7 @@ window.__ModuleLoader__.load({
 
 ## 6. 模块与文件
 
-新增私有模块 `packages/markdown-ext/`（与 `remote`、`git-diff` 同级），
+新增私有模块 `packages/markdown-ext/`（与 `remote` 同级；当时的 `git-diff` 已于 2026-12-04 删除），
 在 `dsh-plus/src/client/index.tsx` 里多调一行 `applyMarkdownExtClient(ctx)`：
 
 ```
@@ -241,7 +241,7 @@ packages/markdown-ext/src/client/
 ├── svg.ts            # 序列化、无障碍、导出
 ├── runtime.ts        # 分块入口：mermaid.initialize + 重导出
 ├── locales.ts        # zh / en
-└── styles.ts         # 注入 <style>（复用 git-diff 的 STYLE_ELEMENT_ID 模式）
+└── styles.ts         # 注入 <style>（STYLE_ELEMENT_ID 模式，原借鉴自已删除的 git-diff 模块）
 ```
 
 **装配**（`dsh-plus/src/client/index.tsx`）：

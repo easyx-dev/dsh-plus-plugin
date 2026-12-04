@@ -27,6 +27,11 @@ import type { Context } from '@deepseek-ai/cordis'
 // 因此本文件单独被 tsc 覆盖时（如 tsconfig.test.json）会报
 // "Property 'webServer' does not exist"。显式导入让文件自洽。
 import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
+// Type-only, and load-bearing for the same reason: this declaration file carries
+// the `declare module '@deepseek-ai/cordis'` augmentation that adds
+// `ctx.connection` (used by `fence()` below). Without it this file only compiles
+// when something else in the same program happens to import the package first.
+import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import { pollBind, relayHttpBase, startBind } from './bind.js'
 import {
   clearDeviceCredential,

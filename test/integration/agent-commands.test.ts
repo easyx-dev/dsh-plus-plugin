@@ -34,7 +34,7 @@ describe.skipIf(!dshAvailable())('.agents project commands', () => {
    * One Typert RPC against the host.
    *
    * The carrier is `/api/<method>` with an `args` envelope, which is what the
-   * Web client itself sends (the git-panel suite uses the same shape).
+   * Web client itself sends.
    */
   const rpc = async (method: string, args: unknown): Promise<{ ok: boolean; value?: unknown; error?: unknown }> => {
     const response = await send(`/api/${method}`, headers(), {

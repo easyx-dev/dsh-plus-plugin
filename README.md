@@ -7,8 +7,9 @@
 > 📌 **本仓库只是方案的一半**：公网侧的 relay（隧道服务端 + 管理端）是同级目录的独立仓库 [`../dsh-plus-relay`](../dsh-plus-relay)。两者由伞仓库 `dsh-super` 组织，跨仓库的现状核对与文档漂移清单在其 `docs/` 下。
 
 > 📦 **本仓库只代表一个插件**：插件名 `dsh-plus`，发布包 `@easyx/dsh-plus`。仓库根目录的
-> `dsh-plus/` 是插件主入口（唯一发布目标）；出站隧道、Git 面板、`.agents` 命令桥是它内部的三个同级模块
-> `@dsh-plus/remote`、`@dsh-plus/git-diff`、`@dsh-plus/agent-commands`（`private: true`，构建时内联进主包）。
+> `dsh-plus/` 是插件主入口（唯一发布目标）；出站隧道与 `.agents` 命令桥是它内部的两个同级模块
+> `@dsh-plus/remote`、`@dsh-plus/agent-commands`，对话区 Mermaid 增强是第三个只占浏览器半边的
+> `@dsh-plus/markdown-ext`（均 `private: true`，构建时内联进主包）。
 
 ## 文档
 
@@ -23,14 +24,13 @@
 ```
 docs/                      方案、验证证据、实施计划、风险、工程约定、隧道协议、relay 方案、部署
 dsh-plus/                  ★ 插件主入口 / 唯一发布包（@easyx/dsh-plus）
-  src/index.ts             宿主编排入口：合并 Config、装配两个模块
-  src/client/index.tsx     唯一浏览器入口：装配两个模块的 client
+  src/index.ts             宿主编排入口：合并 Config、装配 remote + agent-commands
+  src/client/index.tsx     唯一浏览器入口：装配 remote + markdown-ext 的 client
   scripts/build.mjs        esbuild：宿主单文件 bundle + 浏览器单文件 bundle
   dist/                    构建产物（gitignore）：index.js + client.js
   cordis.patch.yml         bundle patch（[]，由 profile patch 显式挂载）
 packages/
   remote/                  私有模块：隧道 + Relay 设置页（源码 src/，测试产物 dist/）
-  git-diff/                私有模块：Git 改动树 / 历史 / 对比（同上）
   agent-commands/          私有模块：`.agents/{commands,prompts}` → `/` 斜杠命令（仅 Host）
   markdown-ext/            私有模块：对话区 mermaid 渲染增强（仅 client）
 test/                      Vitest 测试：unit（纯逻辑）+ integration（真实 DSH / relay）
@@ -78,7 +78,7 @@ bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/work
 | 第 2b 步 | 设备管理（列表/停用/吊销/立即断开）+ 审计 | ✅ 20/20 通过 |
 | 第 2c 步 | 硬化（强制 HTTPS/HSTS、路径分类） | ✅ 10/10 通过 |
 | 第 3 步 | 客户端半边的设置页 UI（点登录 → relay 管理端账号授权） | ✅ 代码完成，实测可挂载 |
-| 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ✅ 代码完成，`git-panel` 测试全通 |
+| 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ⛔ 已移除（2026-12-04，DSH 官方已提供该界面） |
 | 第 5 步 | 对话区 Markdown 增强（mermaid 围栏 → 图表） | ✅ 代码完成，`markdown-enhance` 3/3 通过 |
 
 > 进度数字是各阶段测试的检查项。第 2b/2c 步的**代码**已完成并实测通过；其中 2b 的「设备管理页」在 relay 仓。
@@ -109,34 +109,11 @@ bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/work
 > ⚠️ 依赖平台内部 DOM 契约（`.md-code-block`、`[data-code-block-banner]`、`[data-code-block-content]`）。
 > `test/integration/markdown-enhance.test.ts` 是这条契约的唯一护栏：平台改版会让增强静默失效。
 
-### 第 4 步：工作台 Git（右栏标签）
+### 第 4 步：工作台 Git（已移除）
 
-DSH 里没有「工作台」容器，所以 Git 做成了**右侧面板的一个标签**（右栏「+」→ 代码改动）：
-左列表选、右侧看 diff，窄到 420px 以下改为上下堆叠。
-
-| 能力 | 说明 |
-|---|---|
-| 改动树 | `git status` 四桶 → 已暂存 / 未暂存两组 + 子模块节点，按目录折成树，带增删数与状态字母；**默认全展开**（目录、子模块及其内部目录都是），点一行才收起 |
-| 历史 | `git log` 分页；提交行同样是**下拉展开**（就地看提交信息与变更文件，不做列表↔详情切换） |
-| diff | **面板里不画**：点文件在右栏**开一个对比标签页**，样式与操作对齐 DSH 自带对比页（单栏/并排、双行号、换行开关、词法高亮、并排双栏同步滚动） |
-| 子模块 | 树里的**下拉展开**（不是导航跳转），**默认展开**，缩进显示该仓库自己的改动；分开显示「指针已更新」与「有未提交改动」 |
-| 页头控件 | 产品同款 split-button pill：改动/历史两段一个 pill，刷新一个 pill；标签页名「代码改动」、图标与指南同一份 artwork |
-
-三条「别重造」：**一次对比就是一个标签页**（DSH 本来就是这么看改动的；地址带整份身份，
-同一文件永远是同一页）；**对比页照 DSH 自带对比页对齐**——注意 DSH 的 `DiffBlock` 是工具
-卡片那种内联折叠 diff，右栏整文件对比是 `ui-deliverables` 的内部件 `FileDiff`，不在平台
-模块表里，所以只能照它的几何与配色做（3.5em 行号槽、22px 行高、
-`--dsw-alias-file-diff-*`、并排双栏同步滚动）；**改动树照抄工作区文件树的样式与图元**
-（同一列两棵树该像同一个产品），指南图标也按其余三项的规格画成 36×36 自配色 artwork。
-
-设计上最值得记住的一条：**端点走 `ctx.connection.fetch`（`/api/git.*`），不走
-`ctx.webServer.register`**。后者是 `docs/02` V3 那条不受栅栏保护的路径；前者挂在
-`/api` 共享通道下，先过 Host/Origin 与浏览器认证，且只认 owner（实测证据 V10）。
-
-浏览器半边已从手写 `createElement` 改为 **TSX + esbuild**（一个发布包只能有一个
-`./client` 出口，所以第 3 步的设置页与 Git 面板在同一份 bundle 里）。模块的
-`./client` 只是打包 seam，不是 DSH 的 client 出口；构建命令是仓库根目录的
-`npm run build`。
+原「代码改动」标签页（改动树 + 提交历史 + 对比页）随 `packages/git-diff/` 一并删除：
+DSH 官方已提供代码改动/对比界面，插件里这份不再需要。宿主侧 4 条 `/api/git.*` 路由、
+`gitEnabled` / `gitTimeoutMs` 配置项与 `test/{unit,integration}/git-*` 用例同时消失。
 
 ### 第 3 步：设置页 UI 与热更新
 

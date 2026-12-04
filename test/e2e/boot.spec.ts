@@ -14,8 +14,8 @@ const base = 'http://127.0.0.1:' + String(state.port)
  *
  * The DSH GUI sits behind an API-key gate in a fresh home, so this suite stops
  * at "the plugin's browser half is loaded and healthy"; interacting with the
- * settings panel / Git tab needs a configured model account and is covered by
- * the route-level integration tests instead.
+ * settings panel needs a configured model account and is covered by the
+ * route-level integration tests instead.
  */
 test('loads and executes the plugin browser bundle', async ({ page }) => {
   const errors: string[] = []
@@ -35,8 +35,10 @@ test('loads and executes the plugin browser bundle', async ({ page }) => {
   expect(served.status()).toBe(200)
   const bundle = await served.text()
   expect(bundle).toContain('__ModuleLoader__.load')
-  expect(bundle).toContain('dshGit')
   expect(bundle).toContain('dshRemote')
+  // The Git panel was deleted with packages/git-diff (docs/04 §8): its copy
+  // must not come back through the bundle. Same guard as bundle.test.ts.
+  expect(bundle).not.toContain('dshGit')
 
   const panel = await page.request.get(base + '/dsh-plus/state')
   expect(panel.status()).toBe(200)
