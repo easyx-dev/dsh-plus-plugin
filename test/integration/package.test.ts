@@ -66,9 +66,13 @@ describe('packed npm package', () => {
       dsh?: { bundle?: { patch?: string }; client?: { platform?: string } }
       files?: string[]
       engines?: { dsh?: string }
+      repository?: { type?: string; url?: string; directory?: string }
     }
     expect(manifest.name).toBe('@easyx/dsh-plus')
     expect(manifest.main).toBe('dist/index.js')
+    // Provenance refuses to publish when this is missing or names another repo:
+    // npm compares it against the GitHub repository the workflow ran in.
+    expect(manifest.repository?.url).toContain('github.com/easyx-dev/dsh-plus-plugin')
     expect(manifest.exports?.['./client']).toBe('./dist/client.js')
     expect(manifest.dsh?.bundle?.patch).toBe('./cordis.patch.yml')
     expect(manifest.dsh?.client?.platform).toBe('web')

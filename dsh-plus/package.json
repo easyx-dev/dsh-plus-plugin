@@ -1,6 +1,6 @@
 {
   "name": "@easyx/dsh-plus",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "DSH 公网访问插件：出站隧道 + 侧栏 Relay 中继入口 + 对话区 Mermaid 增强。",
   "type": "module",
   "main": "dist/index.js",
@@ -49,5 +49,14 @@
   "dependencies": {
     "@deepseek-ai/dsh-credentials": "0.2.1-rc.2",
     "@deepseek-ai/schemastery": "~3.18.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/easyx-dev/dsh-plus-plugin.git",
+    "directory": "dsh-plus"
+  },
+  "homepage": "https://github.com/easyx-dev/dsh-plus-plugin/tree/main/dsh-plus#readme",
+  "bugs": {
+    "url": "https://github.com/easyx-dev/dsh-plus-plugin/issues"
   }
 }

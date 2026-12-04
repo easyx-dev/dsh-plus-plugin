@@ -80,6 +80,11 @@ bundle 可执行与侧栏入口。
 `workflow_dispatch` 手动运行只跑验证，**不发布**。需要仓库 secret `NPM_TOKEN`（npmjs 的 Automation token）。
 推送 main 与 PR 都不触发。
 
+> **`repository` 字段是必需的**：`npm publish --provenance` 会把包里声明的
+> `repository.url` 与「构建实际发生在哪个 GitHub 仓库」做比对，缺失或不一致直接 422
+> （`Failed to validate repository information`）。它在 `dsh-plus/package.json` 里，
+> `test/integration/package.test.ts` 有断言兜住。
+
 ## 当前进度
 
 | 阶段 | 内容 | 状态 |
