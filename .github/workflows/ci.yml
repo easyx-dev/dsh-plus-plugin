@@ -114,7 +114,46 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci
       # npm publish 会跑 prepack（build + 缺 frpc 时下载），这里不重复构建。
+      #
+      # 发布前先看这个版本是否已经存在：tag 不可变、CI 可重跑，重跑一次已发布的版本
+      # 会得到 E403 Cannot publish over the previously published versions，把一次成功
+      # 的发布变成红灯。已发布就跳过——这同时让这个 job 可以放心重试。
+      - name: 已发布则跳过
+        id: check
+        run: |
+          VERSION=$(node -p "require('./dsh-plus/package.json').version")
+          if npm view "@easyx/dsh-plus@${VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "@easyx/dsh-plus@${VERSION} 已在 npm，跳过发布"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "@easyx/dsh-plus@${VERSION} 未发布，继续"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish
+        if: steps.check.outputs.skip != 'true'
         run: npm publish -w @easyx/dsh-plus --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      #
+      # npm 正在限制「跳过 2FA 的 GAT 直接发布」：用 GAT 发布时 registry 会把它降级成
+      # 「暂存」，返回 201、job 一片绿，但版本进不了公开列表，只在 registry 上留一个
+      # `0.0.0-stage` 占位包（实测 v0.2.0 / v0.2.1 都是这样：CI 成功、包 404）。
+      # npm CLI 拿不到这个降级信号（非暂存路径连响应体都不读），所以只能发布后回查。
+      #
+      # 彻底解决要改用 Trusted Publishing（OIDC）：npmjs.com → 包 → Settings →
+      # Trusted publishing 里绑定本仓库这个 workflow，之后 direct publish 不再被降级；
+      # 配好就可以删掉 NPM_TOKEN。
+      - name: 校验是否真的公开可见
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          VERSION=$(node -p "require('./dsh-plus/package.json').version")
+          if npm view "@easyx/dsh-plus@${VERSION}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "@easyx/dsh-plus@${VERSION} 已发布"
+            exit 0
+          fi
+          echo "::error::@easyx/dsh-plus@${VERSION} 没有出现在 npm 上——多半被降级成了暂存发布"
+          echo "处理：本地 `npm login --registry=https://registry.npmjs.org` 后"
+          echo "  `npm stage list --registry=https://registry.npmjs.org` 找到该版本，"
+          echo "  `npm stage approve <id> --registry=https://registry.npmjs.org` 用 2FA 批准；"
+          echo "长期方案是给这个包配置 Trusted Publishing，然后把 secret 换成 OIDC。"
+          exit 1

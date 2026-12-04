@@ -84,6 +84,13 @@ bundle 可执行与侧栏入口。
 > `repository.url` 与「构建实际发生在哪个 GitHub 仓库」做比对，缺失或不一致直接 422
 > （`Failed to validate repository information`）。它在 `dsh-plus/package.json` 里，
 > `test/integration/package.test.ts` 有断言兜住。
+>
+> ⚠️ **GAT 直发会被降级成「暂存」**：npm 正在限制跳过 2FA 的 granular token 直接发布，
+> 用 `NPM_TOKEN` 发布时 registry 返回 201、CI 全绿，但版本不进公开列表，只在 registry
+> 上留一个 `0.0.0-stage` 占位包。所以 publish job 末尾会回查 `npm view`，没出现就报错
+> 并打印 `npm stage approve` 的处理步骤。彻底的解法是给包配 **Trusted Publishing**
+> （npmjs → 包 → Settings → Trusted publishing 绑定本 workflow），之后 direct publish
+> 不再降级、可以删掉 `NPM_TOKEN`。
 
 ## 当前进度
 
