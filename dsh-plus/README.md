@@ -7,7 +7,7 @@
 
 | 模块 | 作用 |
 |---|---|
-| `remote` | 出站隧道 + Relay 设备绑定设置页 |
+| `remote` | 出站隧道 + 侧栏 Relay 入口与设备绑定弹窗 |
 | `markdown-ext` | 对话区 Markdown 增强（mermaid 围栏 → 可交互图表） |
 
 > Git 改动树 / 历史 / 对比标签页（原 `git-diff` 模块）已移除：DSH 官方已提供该界面。
@@ -35,14 +35,15 @@ npm install @easyx/dsh-plus
     trustedHosts: !!js [...ctx.webStartup.trustedHosts, 'relay.example.com']
 ```
 
-启动 DSH，在 **设置 →「Relay 中继」** 里点「登录」，用 relay 的客户端账号在授权页确认即可。
+启动 DSH，点 **左侧栏底部、账户行右侧的地球图标**打开「Relay 中继」配置弹窗，点「登录」，
+用 relay 的客户端账号在授权页确认即可。
 
 ## 配置
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `relayUrl` | `''` | relay **站点根**，如 `https://relay.example.com`（不是 `wss://…/tunnel`——那个端点随自研协议删除了） |
-| `deviceKey` | `''` | 手工钉死的设备密钥（正常留空，走设置页绑定） |
+| `deviceKey` | `''` | 手工钉死的设备密钥（正常留空，走侧栏弹窗绑定） |
 | `deviceName` | `''` | relay 日志里显示的名字 |
 | `frpcPath` | `''` | frpc 二进制路径；留空时按包内 `assets/frpc/<os>-<arch>` → `PATH` 查找 |
 | `frpcDir` | `''` | `frpc.toml` 存放目录，默认 `<DSH_HOME>/frp` |

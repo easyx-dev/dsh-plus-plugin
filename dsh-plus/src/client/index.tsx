@@ -1,6 +1,6 @@
 /*
- * The browser half of `dsh-plus`: one bundle assembling the relay settings
- * section (remote module) and the conversation-area Markdown enhancement
+ * The browser half of `dsh-plus`: one bundle assembling the relay launcher
+ * (remote module) and the conversation-area Markdown enhancement
  * (markdown-ext module).
  *
  * A package declares exactly one `./client` export, so the published plugin has
@@ -15,10 +15,11 @@ import { applyRemoteClient } from '@dsh-plus/remote/client'
 /**
  * Services the browser half needs.
  *
- * `slots` carries the settings section the remote module registers; `locale` is
- * the copy the Markdown enhancement binds to. `sidebarRight` and
- * `sidebarRightTabs` were here for the Git panel and are gone with it: nothing
- * opens or declares a tab any more.
+ * `slots` carries the sidebar footer seat the remote module registers into;
+ * `locale` is the copy both modules bind to. The remote module itself declares
+ * the sidebar slot's type edge in the package manifest (`dsh.client.inject`),
+ * not here: the slot is declared by ui-sidebar, so the bundle must wait for that
+ * row's factory to arrive before it materializes.
  */
 export const inject = ['slots', 'locale']
 

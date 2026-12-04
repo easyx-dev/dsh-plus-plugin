@@ -30,7 +30,7 @@ dsh-plus/                  ★ 插件主入口 / 唯一发布包（@easyx/dsh-pl
   dist/                    构建产物（gitignore）：index.js + client.js
   cordis.patch.yml         bundle patch（[]，由 profile patch 显式挂载）
 packages/
-  remote/                  私有模块：隧道 + Relay 设置页（源码 src/，测试产物 dist/）
+  remote/                  私有模块：隧道 + 侧栏 Relay 入口与弹窗（源码 src/，测试产物 dist/）
   agent-commands/          私有模块：`.agents/{commands,prompts}` → `/` 斜杠命令（仅 Host）
   markdown-ext/            私有模块：对话区 mermaid 渲染增强（仅 client）
 test/                      Vitest 测试：unit（纯逻辑）+ integration（真实 DSH / relay）
@@ -77,7 +77,7 @@ bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/work
 | 第 2a 步 | relay 剪裁（fsdx）+ 管理端账号授权绑定 + 三层认证 | ✅ 端到端通过（注册码通道已于 2026-10-31 删除） |
 | 第 2b 步 | 设备管理（列表/停用/吊销/立即断开）+ 审计 | ✅ 20/20 通过 |
 | 第 2c 步 | 硬化（强制 HTTPS/HSTS、路径分类） | ✅ 10/10 通过 |
-| 第 3 步 | 客户端半边的设置页 UI（点登录 → relay 管理端账号授权） | ✅ 代码完成，实测可挂载 |
+| 第 3 步 | 客户端半边的侧栏 Relay 入口（点登录 → relay 管理端账号授权） | ✅ 代码完成，实测可挂载 |
 | 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ⛔ 已移除（2026-12-04，DSH 官方已提供该界面） |
 | 第 5 步 | 对话区 Markdown 增强（mermaid 围栏 → 图表） | ✅ 代码完成，`markdown-enhance` 3/3 通过 |
 
@@ -115,10 +115,10 @@ bundle 可执行与设置路由；CI 在 [.github/workflows/ci.yml](.github/work
 DSH 官方已提供代码改动/对比界面，插件里这份不再需要。宿主侧 4 条 `/api/git.*` 路由、
 `gitEnabled` / `gitTimeoutMs` 配置项与 `test/{unit,integration}/git-*` 用例同时消失。
 
-### 第 3 步：设置页 UI 与热更新
+### 第 3 步：侧栏 Relay 入口与热更新
 
-插件现在自带**浏览器半边**（`client.js`），在 DSH 的
-**设置 → 「Relay 中继」** 里提供接入入口：填 relay 域名 → 点「登录」→ 打开授权页 →
+插件现在自带**浏览器半边**（`client.js`），在 DSH **左侧栏底部、账户行右侧**放一个
+地球图标（「Relay 中继」），点击弹出配置窗口：填 relay 域名 → 点「登录」→ 打开授权页 →
 用 relay **管理端账号**登录并确认 → 设备密钥由**宿主进程**落库，浏览器始终接触不到密钥。
 绑定成功后插件**立即重拨**（不用重启 DSH），面板里能看到隧道状态；「解除绑定」只清本机凭据。
 

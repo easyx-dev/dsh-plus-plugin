@@ -35,8 +35,8 @@ function evaluateBundle(): Registration {
   const saw = new Set<string>()
   let factory: Registration['factory'] | undefined
 
-  // The settings section is real React; the primitive components resolve to
-  // their own names so activation can build elements without rendering them.
+  // The launcher is real React; the primitive components resolve to their own
+  // names so activation can build elements without rendering them.
   const react = {
     createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
     useState: (init: unknown) => [typeof init === 'function' ? (init as () => unknown)() : init, () => {}],
@@ -136,7 +136,11 @@ describe('browser bundle', () => {
   it('registers the remaining modules and their seats', () => {
     expect(has('locale:dshRemote')).toBe(true)
     expect(has('locale:dshMarkdownExt')).toBe(true)
-    expect(has('register:settings.section:dsh-plus-relay')).toBe(true)
+    // The relay entry moved out of Settings into the sidebar foot: it must wait
+    // for ui-sidebar to declare the seat, then register the launcher there.
+    expect(has('inject:sidebar.footer.action')).toBe(true)
+    expect(has('register:sidebar.footer.action:dsh-plus-relay')).toBe(true)
+    expect(has('register:settings.section:dsh-plus-relay')).toBe(false)
     expect(bundle.mod.inject).toContain('slots')
     expect(bundle.mod.inject).toContain('locale')
   })
@@ -152,6 +156,9 @@ describe('browser bundle', () => {
     }
     expect(bundle.mod.inject).not.toContain('sidebarRightTabs')
     expect(bundle.mod.inject).not.toContain('sidebarRight')
+    // ui-sidebar is a package-row edge in dsh.client.inject, not a service the
+    // bundle injects: naming it here would make the shell wait for a service.
+    expect(bundle.mod.inject).not.toContain('sidebar')
     const source = readFileSync(bundlePath, 'utf8')
     soft(!source.includes('dshGit'), 'bundle carries no Git panel copy')
     soft(!source.includes('dshResPane'), 'bundle carries no Git tab copy')

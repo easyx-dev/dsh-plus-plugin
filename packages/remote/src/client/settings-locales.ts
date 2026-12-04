@@ -1,7 +1,7 @@
 /**
- * `dshRemote` namespace dictionary: the relay settings panel's copy.
+ * `dshRemote` namespace dictionary: the relay entry and dialog copy.
  *
- * Kept in its own module so the panel imports nothing but types and this key
+ * Kept in its own module so the launcher imports nothing but types and this key
  * set, and so the namespace merge is declared exactly once.
  */
 
@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    /** Relay settings section: its name and its binding flow's states. */
+    /** Relay entry and its binding flow's states. */
     dshRemote: SettingsLocaleKey
   }
 }
@@ -18,6 +18,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export const zh = {
   title: 'Relay 中继',
   relayUrl: 'relay 域名',
+  relayPlaceholder: 'https://relay.example.com',
   bound: '已绑定',
   boundTunnel: '已绑定，隧道已启动',
   requesting: '正在打开 relay 页面…',
@@ -39,17 +40,19 @@ export const zh = {
   resyncHint: 'relay 侧策略或配置模板变更后用它：会重新拉取 frpc 配置并重启 frpc，无需重启 DSH。',
   unbind: '解除绑定',
   unbound: '已解除绑定（本机不再拨号）',
+  close: '关闭',
   hint: '点击后会打开 relay 页面，请在那里用客户端账号登录并确认授权；本机不会接触你的账号密码。',
   unbindHint: '解除绑定只影响本机，relay 上的设备与访问记录仍由 relay 管理端管理。',
 } satisfies Record<string, string>
 
-/** Relay settings dictionary key union. */
+/** Relay dictionary key union. */
 export type SettingsLocaleKey = keyof typeof zh
 
 /** English dictionary, checked against the Chinese key set. */
 export const en = {
   title: 'Relay',
   relayUrl: 'Relay domain',
+  relayPlaceholder: 'https://relay.example.com',
   bound: 'Signed in',
   boundTunnel: 'Signed in; the tunnel is running',
   requesting: 'Opening the relay page…',
@@ -71,6 +74,7 @@ export const en = {
   resyncHint: 'Use after the relay changes its policy or config template: re-fetches the frpc config and restarts frpc, without restarting DSH.',
   unbind: 'Unbind',
   unbound: 'Unbound (this machine no longer dials)',
+  close: 'Close',
   hint: 'This opens the relay page — sign in with your client account and approve there; this machine never sees your password.',
   unbindHint: 'Unbinding only affects this machine; the relay still owns the device record and its access history.',
 } satisfies Record<SettingsLocaleKey, string>
