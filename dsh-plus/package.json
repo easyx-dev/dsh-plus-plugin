@@ -1,6 +1,6 @@
 {
   "name": "@easyx/dsh-plus",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DSH 公网访问插件：出站隧道 + 侧栏 Relay 中继入口 + 对话区 Mermaid 增强。",
   "type": "module",
   "main": "dist/index.js",
