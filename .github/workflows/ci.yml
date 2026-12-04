@@ -1,11 +1,11 @@
 name: CI
 
-# 只在打 tag 时触发（v* 发布标签）。
+# 打 tag（v*）时跑全套并发布 npm 包；推送 main / PR 不触发。
 #
-# 改为 tag-only 的原因：推送 main 时跑全套（含 e2e 起真实 DSH + Chromium）会把
-# 每次提交都拖成 5 分钟以上的红灯来源，而插件是「装到目标机才生效」的产物，
-# 真正需要门禁的是可发布的版本。手动验证用「Run workflow」（workflow_dispatch），
-# 日常开发在本地跑 npm run typecheck / npm test。
+# 发布链：tag 必须与 dsh-plus/package.json 的 version 一致（先比版本，再跑测试），
+# test + e2e 两个 job 全绿后才 publish，所以「GitHub 上有个 tag」就等于
+# 「这个版本确实通过门禁并且已经在 npm 上」。手动触发（Run workflow）只做验证，
+# 不发布——避免一次误点把某个未审版本推上 npm。
 on:
   push:
     tags:
@@ -14,12 +14,31 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 发布不能被打断：同一个 tag 重复触发时保留先到的那次跑完。
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
 
 jobs:
+  # tag 与 package.json 版本不一致是最常见的发布事故（打了 v0.2.0 却发 0.1.0）。
+  # 放在 test 前面，几秒钟就能失败，不必等 5 分钟的 e2e。
+  verify-version:
+    name: tag matches package version
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 比对 tag 与 package.json
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./dsh-plus/package.json').version")"
+          echo "tag=${GITHUB_REF_NAME} package=${PKG_VERSION}"
+          if [[ "$TAG_VERSION" != "$PKG_VERSION" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} 与 dsh-plus/package.json 的 ${PKG_VERSION} 不一致"
+            exit 1
+          fi
+
   test:
     name: typecheck + unit/integration
     runs-on: ubuntu-latest
@@ -73,3 +92,29 @@ jobs:
             test-results/
             playwright-report/
           if-no-files-found: ignore
+
+  publish:
+    name: publish to npm
+    needs: [verify-version, test, e2e]
+    # 手动触发只验证不发布。
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # --provenance 用 OIDC 给 npm 证明这个包确实由本仓库这次构建产出。
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          # 显式钉 npmjs：本机开发用的是 npmmirror 镜像，不能跟着发到镜像站。
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      # npm publish 会跑 prepack（build + 缺 frpc 时下载），这里不重复构建。
+      - name: Publish
+        run: npm publish -w @easyx/dsh-plus --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
