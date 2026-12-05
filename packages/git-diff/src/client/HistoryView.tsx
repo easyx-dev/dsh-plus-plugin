@@ -1,24 +1,18 @@
 /*
- * The commit list, with each commit as a disclosure.
+ * The commit list, with the selected commit marked.
  *
- * Rows follow the same metrics as the change tree above them: a commit is one row
- * of the same list, so a reader switching between the two is not relearning the
- * column. The subject is the row's label, and the hash, author, and time are the
- * second line, because the subject is what a reader scans for.
+ * Rows follow the same metrics as the change tree beside them: a commit is one
+ * row of the same list, so a reader switching between the two is not relearning
+ * the column. The subject is the row's label, and the hash, author, and time are
+ * the second line, because the subject is what a reader scans for.
  *
- * Opening a commit shows its message and the files it touched, nested under the
- * row. Nothing navigates: the list stays where it was, and the next commit is
- * still one row below the one being read.
+ * Nothing navigates and nothing expands: the commit opens in the right pane,
+ * exactly as a changed file does, so the list stays where it was.
  */
 
 import type { ReactNode } from 'react'
-import {
-  FileTypeIcon,
-  IconChevronDownOutlineRegular,
-  IconChevronRightOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { GitCommitSummary, GitShowPayload } from './payload.js'
+import type { GitCommitSummary } from './payload.js'
 import type { Load } from './store.js'
 import { failureMessage } from './api.js'
 
@@ -35,74 +29,22 @@ function shortTime(iso: string): string {
     + ' ' + pad(at.getHours()) + ':' + pad(at.getMinutes())
 }
 
-/** One commit's opened contents: its message and the files it changed. */
-function CommitFiles({ detail, hash, onOpenDiff, t }: {
-  readonly detail: Load<GitShowPayload> | undefined;
-  readonly hash: string;
-  readonly onOpenDiff: (hash: string, file: string) => void;
-  readonly t: TranslateNS<'dshGit'>;
-}): ReactNode {
-  if (detail === undefined || detail.kind === 'loading' || detail.kind === 'idle') {
-    return <p className="dpg-note" data-git-commit="loading">{t('history.loading')}</p>
-  }
-  if (detail.kind === 'failed') {
-    return <p className="dpg-note dpg-noteError" data-git-commit="failed">{failureMessage(detail.error)}</p>
-  }
-  const { commit, files } = detail.value
-  const meta = [commit.authorName, shortTime(commit.authoredAt)].filter(part => part !== '').join(' · ')
-  return (
-    <div data-git-commit="ready">
-      {commit.body.trim() !== '' && <p className="dpg-note dpg-commitMessage">{commit.body.trim()}</p>}
-      <div className="dpg-groupLabel">
-        <span className="dpg-groupName">{t('history.files')}</span>
-        <span className="dpg-groupMeta">
-          <span className="dpg-groupCount">{String(files.length)}</span>
-          <span className="dpg-meta">{meta}</span>
-        </span>
-      </div>
-      {files.length === 0 && <p className="dpg-note">{t('diff.empty')}</p>}
-      <ul className="dpg-level">
-        {files.map(file => (
-          <li className="dpg-item" key={file.path}>
-            <button
-              type="button"
-              className="dpg-row"
-              data-git-file={file.path}
-              title={file.oldPath === undefined ? file.path : file.oldPath + ' \u2192 ' + file.path}
-              onClick={() => { onOpenDiff(hash, file.path) }}
-            >
-              <FileTypeIcon path={file.path} size={16} className="dpg-fileIcon" />
-              <span className="dpg-name">{file.path}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
-/** One commit row: the subject, its facts, and its disclosure. */
-function CommitRow({ commit, open, detail, onToggle, onOpenDiff, t }: {
+/** One commit row. */
+function CommitRow({ commit, selected, onSelect }: {
   readonly commit: GitCommitSummary;
-  readonly open: boolean;
-  readonly detail: Load<GitShowPayload> | undefined;
-  readonly onToggle: (hash: string) => void;
-  readonly onOpenDiff: (hash: string, file: string) => void;
-  readonly t: TranslateNS<'dshGit'>;
+  readonly selected: boolean;
+  readonly onSelect: (hash: string) => void;
 }): ReactNode {
   return (
     <li className="dpg-item">
       <button
         type="button"
         className="dpg-commit"
-        aria-expanded={open}
+        aria-selected={selected}
         data-git-commit-row={commit.hash}
-        onClick={() => { onToggle(commit.hash) }}
+        onClick={() => { onSelect(commit.hash) }}
       >
         <span className="dpg-commitHead">
-          {open
-            ? <IconChevronDownOutlineRegular className="dpg-caret" />
-            : <IconChevronRightOutlineRegular className="dpg-caret" />}
           <span className="dpg-subject">{commit.subject === '' ? commit.shortHash : commit.subject}</span>
         </span>
         <span className="dpg-meta">
@@ -114,11 +56,6 @@ function CommitRow({ commit, open, detail, onToggle, onOpenDiff, t }: {
           </span>
         )}
       </button>
-      {open && (
-        <div className="dpg-level dpg-commitOpen" data-git-commit-body={commit.hash}>
-          <CommitFiles detail={detail} hash={commit.hash} onOpenDiff={onOpenDiff} t={t} />
-        </div>
-      )}
     </li>
   )
 }
@@ -128,12 +65,9 @@ export interface HistoryViewProps {
   readonly commits: readonly GitCommitSummary[];
   readonly log: Load<readonly GitCommitSummary[]>;
   readonly hasMore: boolean;
-  /** The commits whose contents are open, by full hash. */
-  readonly expanded: ReadonlySet<string>;
-  /** Commit details read so far, by full hash. */
-  readonly details: Readonly<Record<string, Load<GitShowPayload>>>;
-  readonly onToggle: (hash: string) => void;
-  readonly onOpenDiff: (hash: string, file: string) => void;
+  /** The commit the right pane is showing, by full hash. */
+  readonly selectedHash: string | undefined;
+  readonly onSelect: (hash: string) => void;
   readonly onMore: () => void;
   readonly onRetry: () => void;
   readonly t: TranslateNS<'dshGit'>;
@@ -142,11 +76,11 @@ export interface HistoryViewProps {
 /**
  * Draw the commit list.
  *
- * @param props - the loaded pages, the open commits, and copy.
+ * @param props - the loaded pages, the selection, and copy.
  * @returns the list, or the state that stands in for one.
  */
 export function HistoryView({
-  commits, log, hasMore, expanded, details, onToggle, onOpenDiff, onMore, onRetry, t,
+  commits, log, hasMore, selectedHash, onSelect, onMore, onRetry, t,
 }: HistoryViewProps): ReactNode {
   if (log.kind === 'failed') {
     return (
@@ -156,7 +90,7 @@ export function HistoryView({
       </p>
     );
   }
-  if (log.kind === 'loading' && commits.length === 0) {
+  if ((log.kind === 'loading' || log.kind === 'idle') && commits.length === 0) {
     return <p className="dpg-note" data-git-history="loading">{t('history.loading')}</p>;
   }
   if (commits.length === 0) return <p className="dpg-note" data-git-history="empty">{t('history.empty')}</p>;
@@ -167,11 +101,8 @@ export function HistoryView({
           <CommitRow
             key={commit.hash}
             commit={commit}
-            open={expanded.has(commit.hash)}
-            detail={details[commit.hash]}
-            onToggle={onToggle}
-            onOpenDiff={onOpenDiff}
-            t={t}
+            selected={commit.hash === selectedHash}
+            onSelect={onSelect}
           />
         ))}
       </ul>

@@ -1,7 +1,7 @@
 /**
  * dsh-plus · git-diff module — Host half.
  *
- * Registers the read-only Git routes the browser panel calls through
+ * Registers the read-only Git routes the browser workbench calls through
  * `ctx.connection.fetch` (`/api/git.*`), so the Host/Origin fence and the
  * owner-principal check still apply. This module is private to the dsh-plus
  * workspace: it is bundled into the published `@easyx/dsh-plus` entry.
@@ -25,8 +25,12 @@ function report(message: string): void {
  */
 export function registerGit(ctx: Context, config: GitConfig): void {
   if (!config.gitEnabled) {
-    report('git panel routes are disabled by config (gitEnabled: false)')
+    report('git workbench routes are disabled by config (gitEnabled: false)')
     return
   }
-  registerGitRoutes(ctx, { timeoutMs: config.gitTimeoutMs, report })
+  registerGitRoutes(ctx, {
+    timeoutMs: config.gitTimeoutMs,
+    autoRefreshMs: config.gitAutoRefreshMs,
+    report,
+  })
 }

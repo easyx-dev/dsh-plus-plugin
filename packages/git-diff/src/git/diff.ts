@@ -15,7 +15,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { GitDiffHunk, GitFileDiffPayload, GitFileStatus } from './types.js'
+import type { GitDiffHunk, GitDiffSource, GitFileDiffPayload, GitFileStatus } from './types.js'
 import { NO_EXTERNAL_DIFF, runGit } from './run.js'
 
 /** Diff body lines past which the hunk list is cut. */
@@ -187,4 +187,119 @@ export function parseUnifiedFileDiff(
     truncated: state.truncated,
     hunks: state.hunks,
   }
+}
+
+/**
+ * The three reads one comparison can come from.
+ *
+ * The sides that are compared are the ones `git.contents` reads; this structure
+ * only names which pair applies, so the diff route and the contents route cannot
+ * disagree about what `worktree`, `staged`, and `commit` mean.
+ */
+export interface FileDiffRequest {
+  readonly root: string
+  readonly file: string
+  readonly source: GitDiffSource
+  /** Required when `source` is `commit`. */
+  readonly commit?: string
+}
+
+/**
+ * The null path a `--no-index` comparison uses as its old side.
+ *
+ * `git diff --no-index` needs a concrete second path; comparing against the
+ * platform's null device is how an untracked file is shown as a whole-file
+ * addition. git understands `/dev/null` on Windows too, but saying `NUL` there
+ * costs nothing and reads better in a packet capture.
+ *
+ * @returns the path to hand git as the absent side.
+ */
+function nullPath(): string {
+  return process.platform === 'win32' ? 'NUL' : '/dev/null'
+}
+
+/**
+ * Read one file's comparison.
+ *
+ * The worktree source is the only one that can be empty for a reason the caller
+ * did not ask for: a tracked file with no working-tree change genuinely has no
+ * diff, while an untracked file has no diff because `git diff` does not look at
+ * it. The two are told apart from the caller's own status result — that is why
+ * this function takes `allowUntracked` rather than probing again.
+ *
+ * The whole-file sides are a separate read (`readContents`), because they can be
+ * megabytes and only an open comparison needs them.
+ *
+ * @param ctx - plugin context carrying the subprocess service.
+ * @param executable - resolved git path.
+ * @param request - root, path, and which side to read.
+ * @param allowUntracked - the path is currently untracked, so an empty worktree
+ *   diff means "new file" rather than "no change".
+ * @param signal - caller lifetime.
+ * @param timeoutMs - wall-clock budget per git command.
+ * @returns the parsed comparison.
+ * @throws when the requested side cannot be read; the route reports a failure.
+ */
+export async function readFileDiff(
+  ctx: Context,
+  executable: string,
+  request: FileDiffRequest,
+  allowUntracked: boolean,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<GitFileDiffPayload> {
+  const context = `-U${String(CONTEXT_LINES)}`
+
+  if (request.source === 'commit') {
+    const commit = request.commit ?? ''
+    const result = await runGit(
+      ctx,
+      executable,
+      ['show', ...NO_EXTERNAL_DIFF, context, '--format=', commit, '--', request.file],
+      { cwd: request.root, signal, timeoutMs },
+    )
+    if (result.exitCode !== 0) {
+      throw new Error(`git show failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
+    }
+    return parseUnifiedFileDiff(request.file, result.stdout)
+  }
+
+  if (request.source === 'staged') {
+    const result = await runGit(
+      ctx,
+      executable,
+      ['diff', '--cached', ...NO_EXTERNAL_DIFF, context, '--', request.file],
+      { cwd: request.root, signal, timeoutMs },
+    )
+    if (result.exitCode !== 0) {
+      throw new Error(`git diff --cached failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
+    }
+    return parseUnifiedFileDiff(request.file, result.stdout)
+  }
+
+  const result = await runGit(ctx, executable, ['diff', ...NO_EXTERNAL_DIFF, context, '--', request.file], {
+    cwd: request.root,
+    signal,
+    timeoutMs,
+  })
+  if (result.exitCode !== 0) {
+    throw new Error(`git diff failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
+  }
+  if (result.stdout.trim() !== '') return parseUnifiedFileDiff(request.file, result.stdout)
+  if (!allowUntracked) return parseUnifiedFileDiff(request.file, '')
+
+  const absolute = `${request.root}/${request.file}`
+  const untracked = await runGit(
+    ctx,
+    executable,
+    ['diff', ...NO_EXTERNAL_DIFF, context, '--no-index', '--', nullPath(), absolute],
+    { cwd: request.root, signal, timeoutMs },
+  )
+  // `--no-index` exits 1 whenever the two sides differ, which is exactly the
+  // case being read; only an output that is not a diff at all is a failure.
+  if (untracked.exitCode !== 0 && !untracked.stdout.trim().startsWith('diff --git')) {
+    throw new Error(`git diff --no-index failed: ${untracked.stderr.trim().split('\n')[0] ?? ''}`)
+  }
+  // An untracked file has no old version at all: the whole file is an addition.
+  return parseUnifiedFileDiff(request.file, untracked.stdout, { status: 'added' })
 }

@@ -36,9 +36,18 @@ export const CONTENTS_MAX_SIDE_BYTES = 2 * 1024 * 1024
  *
  * Deliberately narrow: matching any non-zero exit would turn a corrupt object
  * store into "the file was added", which is a wrong answer rather than a
- * failure worth reporting.
+ * failure worth reporting. Every alternative below is a *name resolution*
+ * failure — git could not say which object `<rev>:<path>` means — and never a
+ * corrupt-object error, which reads differently ("loose object … is corrupt",
+ * "unable to read tree"):
+ *
+ *   - `does not exist` / `exists on disk, but not in` — the ordinary absent side.
+ *   - `bad object`, `invalid object name`, `Not a valid object name` — a side
+ *     that has no such entry at all: a *gitlink* (`HEAD:sub` names a commit in
+ *     another repository, not a blob here, so git refuses the path), and
+ *     `HEAD:<path>` in a repository that has no commit yet.
  */
-const MISSING_OBJECT = /does not exist|exists on disk, but not in/i
+const MISSING_OBJECT = /does not exist|exists on disk, but not in|bad object|invalid object name|not a valid object name/i
 
 /** One side's whole text, or the fact that it cannot be sent. */
 interface SideText {
@@ -55,7 +64,9 @@ interface SideText {
  * @param spec - a `rev:path` or `stage:path` git can resolve.
  * @param signal - caller lifetime.
  * @param timeoutMs - wall-clock budget.
- * @returns the text, or `null` when that object does not exist.
+ * @returns the text, or `null` when that object does not exist (an addition's
+ *   old side, a deletion's new side). A binary blob is a side flagged
+ *   `binary`, not an absent one.
  */
 async function readBlob(
   ctx: Context,
@@ -64,7 +75,7 @@ async function readBlob(
   spec: string,
   signal: AbortSignal,
   timeoutMs: number,
-): Promise<SideText> {
+): Promise<SideText | null> {
   const result = await runGit(ctx, executable, ['show', ...NO_EXTERNAL_DIFF, spec], {
     cwd: root,
     signal,
@@ -72,11 +83,14 @@ async function readBlob(
     maxBytes: CONTENTS_MAX_SIDE_BYTES + 64,
   })
   if (result.exitCode !== 0) {
-    if (MISSING_OBJECT.test(result.stderr)) return { text: null, truncated: false }
+    if (MISSING_OBJECT.test(result.stderr)) return null
     throw new Error(`git show failed: ${result.stderr.trim().split('\n')[0] ?? ''}`)
   }
   const truncated = result.truncated || result.stdout.length > CONTENTS_MAX_SIDE_BYTES
-  return { text: truncated ? result.stdout.slice(0, CONTENTS_MAX_SIDE_BYTES) : result.stdout, truncated }
+  const text = truncated ? result.stdout.slice(0, CONTENTS_MAX_SIDE_BYTES) : result.stdout
+  // A NUL byte is how every text tool decides a blob is not text.
+  if (text.includes('\u0000')) return { text: null, truncated }
+  return { text, truncated }
 }
 
 /**
@@ -130,7 +144,7 @@ async function readWorkingFile(absolute: string): Promise<SideText | null> {
 function versionOf(side: SideText | null): GitFileVersion | undefined {
   if (side === null) return undefined
   if (side.text === null) return { binary: true, truncated: side.truncated }
-  return { text: side.text, truncated: side.truncated }
+  return { text: side.text, binary: false, truncated: side.truncated }
 }
 
 /**

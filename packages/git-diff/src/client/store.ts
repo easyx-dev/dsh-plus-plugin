@@ -5,19 +5,21 @@
  * `sidebar.right.pane.tab` registration is minted per tab, and this panel's
  * state is per *Session* — switching tabs or sessions should not lose a loaded
  * tree, and a second tab of the same kind should see the same repository. The
- * plugin therefore holds one instance per Session id and hands it to the body,
- * the same shape `ui-sidebar-files` avoids only because its tree is genuinely
- * per-tab.
+ * plugin therefore holds one instance per Session id and hands it to the body.
  *
- * What it holds is deliberately small: the working state, which nodes of the tree
- * the reader has closed, and which list is showing. Comparisons are *not* here —
- * each one is its own tab, read and cached by the tab's own store, so this one
- * never grows with the number of files looked at.
+ * What it holds is deliberately small: the working state, which view is showing,
+ * which file (or commit) the right pane is comparing, and which tree nodes the
+ * reader closed. Comparisons themselves are *not* here — the right pane reads
+ * the one file it shows, so this store never grows with the number of files
+ * looked at.
  *
- * Every read is a small state machine — idle, loading, ready, failed — so the
- * component never has to distinguish "not asked yet" from "asked and got
- * nothing", which is exactly the distinction a panel like this keeps getting
- * wrong.
+ * ## Why a refresh does not clear the loaded state
+ *
+ * The panel polls the repository while it is visible (`gitAutoRefreshMs`). If a
+ * re-read flipped the state back to `loading`, every poll would blank the tree
+ * and the comparison — a flash every few seconds. `beginStatus()` therefore
+ * keeps the previous value and only marks the read as in flight; the body shows
+ * that as a subtle busy hint, never as an empty panel.
  */
 
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -31,13 +33,38 @@ export type Load<T> =
   | { readonly kind: 'ready'; readonly value: T }
   | { readonly kind: 'failed'; readonly error: GitFailure }
 
-/** Which list the panel shows. */
+/** Which list the left pane shows: the working tree or the commit log. */
 export type GitView = 'changes' | 'history'
+
+/** What the right pane compares. */
+export type GitSelection =
+  | {
+    readonly kind: 'file'
+    /**
+     * Repository-relative path, as the tree listed it.
+     *
+     * A path inside a submodule is spelled from *this* repository's root, which
+     * is the only path space the tree and the routes share: the Host resolves
+     * the submodule itself, from the change set it produced.
+     */
+    readonly file: string
+    /** Which side the comparison reads. */
+    readonly source: 'worktree' | 'staged'
+  }
+  | {
+    /** A commit whose metadata and changed files the right pane shows. */
+    readonly kind: 'commit'
+    readonly hash: string
+  }
 
 /** One Session's panel state. */
 export interface GitState {
   readonly status: Load<GitStatusResult>
+  /** Whether a re-read is in flight; the previous `status` stays readable. */
+  readonly refreshing: boolean
   readonly view: GitView
+  /** What the right pane shows, or `undefined` for the empty hint. */
+  readonly selection: GitSelection | undefined
   /**
    * The tree's closed nodes, keyed by the repository they belong to.
    *
@@ -54,9 +81,21 @@ export interface GitState {
 function initialState(): GitState {
   return {
     status: { kind: 'idle' },
+    refreshing: false,
     view: 'changes',
+    selection: undefined,
     collapsed: new Set<string>(),
   }
+}
+
+/** What two selections are, for "is this already the one on screen". */
+function sameSelection(left: GitSelection | undefined, right: GitSelection | undefined): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  if (left.kind === 'commit' || right.kind === 'commit') {
+    return left.kind === 'commit' && right.kind === 'commit' && left.hash === right.hash
+  }
+  return left.file === right.file && left.source === right.source
 }
 
 /**
@@ -96,9 +135,16 @@ export class GitStore implements ObservableSnapshot<GitState> {
     this.set({ ...this.state, ...change })
   }
 
-  /** Mark the working state as being read. */
+  /**
+   * Mark the working state as being re-read **without** dropping what is on
+   * screen: a poll must not blank the panel.
+   */
   beginStatus(): void {
-    this.patch({ status: { kind: 'loading' } })
+    if (this.state.refreshing) return
+    // No status yet is the one case where "loading" is the honest answer.
+    this.patch(this.state.status.kind === 'idle'
+      ? { status: { kind: 'loading' }, refreshing: true }
+      : { refreshing: true })
   }
 
   /**
@@ -106,15 +152,22 @@ export class GitStore implements ObservableSnapshot<GitState> {
    * @param value - the status route's answer.
    */
   endStatus(value: GitStatusResult): void {
-    this.patch({ status: { kind: 'ready', value } })
+    this.patch({ status: { kind: 'ready', value }, refreshing: false })
   }
 
   /**
    * Record a failed status read.
+   *
+   * A failed *refresh* keeps the previous value: the repository was readable a
+   * moment ago, and replacing a good tree with an error line is worse than
+   * showing a stale one with the busy hint cleared.
+   *
    * @param error - why the read failed.
    */
   failStatus(error: GitFailure): void {
-    this.patch({ status: { kind: 'failed', error } })
+    this.patch(this.state.status.kind === 'ready'
+      ? { refreshing: false }
+      : { status: { kind: 'failed', error }, refreshing: false })
   }
 
   /**
@@ -122,7 +175,22 @@ export class GitStore implements ObservableSnapshot<GitState> {
    * @param view - the list to show.
    */
   setView(view: GitView): void {
+    if (view === this.state.view) return
     this.patch({ view })
+  }
+
+  /**
+   * Show one comparison (or one commit) in the right pane.
+   *
+   * Selecting what is already shown is a no-op rather than a new state object:
+   * every store commit re-renders both panes, and re-selecting a row should not
+   * reset the comparison's scroll position.
+   *
+   * @param selection - what to compare, or `undefined` to clear.
+   */
+  select(selection: GitSelection | undefined): void {
+    if (sameSelection(this.state.selection, selection)) return
+    this.patch({ selection })
   }
 
   /**

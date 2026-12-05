@@ -1,53 +1,64 @@
 /*
- * The Git panel's body: the change tree, and nothing else.
+ * The Git panel's body: the list on the left, the comparison on the right.
  *
- * DSH already has a diff surface — its own primitive, its own tab — so this panel
- * does not draw comparisons. It draws *what changed*, and a click opens the
- * comparison as its own tab in the same column. That is the same gesture the rest
- * of the product uses for a changed file, and it keeps this panel a navigation
- * surface rather than a second editor.
+ * This is ucode's workbench shape, carried over: a scrolling list of what
+ * changed (or of commits), and beside it the one comparison the reader picked.
+ * DSH has no separate editor column to open a tab into, so the two panes share
+ * the right Sidebar, and the divider between them is draggable — a column the
+ * reader may have dragged narrow needs to give the comparison whatever it can.
  *
- * The tree is shaped like the workspace file tree beside it (ui-sidebar-files):
- * same 38px header, same 5px/10px rows, same 18px indent per level, same hover
- * fill, same folder glyphs, same `FileTypeIcon`. Two trees in one column should
- * not feel like two products. What differs is what a row *says*: the changed-line
- * counts and the status letter, which is the whole reason to open this tree
- * instead of the file tree.
+ * ## Why the list is a pane, not a tab type of its own
  *
- * The header's controls are the product's split-button pill (the same hairline
- * 24px group the document header uses for its open-in-editor control): the
- * changes/history choice is one pill of two segments and the reload is a second
- * pill, so the two read as one control row instead of a segmented widget dropped
- * next to a round icon button.
+ * A comparison is not a second document here; it is the detail of the row the
+ * reader is on. Splitting it into its own tab type would mean the tab strip
+ * competes with the list for the same narrow column, and every click would move
+ * the reader out of the tree they were reading.
  *
- * Submodules are disclosures inside the tree, not places the panel navigates to:
- * opening one shows that repository's changes nested beneath it, so the reader
- * never loses the tree they were reading.
+ * ## Why a poll does not flash
+ *
+ * The panel re-reads the repository while it is visible. The store keeps the
+ * last good state across that read (`refreshing`), so the tree and the
+ * comparison stay mounted and only a subtle busy hint appears. A re-read that
+ * dropped to `loading` would blank both panes every few seconds.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconCompareSplitOutlineRegular,
+  IconFlatListOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconWrapLinesOutlineRegular,
+  Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GitStore, GitState } from './store.js'
 import type { GitFileChange } from './payload.js'
 import { failureMessage, loadStatus } from './api.js'
+import { diffKey } from './diffAddress.js'
 import type { DiffTarget } from './diffAddress.js'
-import { ChangesView } from './ChangesView.js'
+import { ChangesView, type FileSelection } from './ChangesView.js'
+import { useDiffPreferences } from './preferences.js'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { HistoryPanel } from './HistoryPanel.js'
+import { DiffSurface } from './DiffSurface.js'
+import { CommitTab } from './CommitTab.js'
 
 /** This package's copy namespace. */
 const NS = 'dshGit'
+
+/** Where the divider sits between the two panes, remembered across sessions. */
+const WIDTH_KEY = 'dsh-plus-git-list-width'
+
+/** The list pane's bounds, in pixels. */
+const LIST_MIN = 180
+const LIST_MAX = 640
+const LIST_DEFAULT = 300
 
 /** Everything the body needs from its registrant. */
 export interface GitBodyInjected {
   /** The Session's panel store. */
   readonly store: GitStore;
-  /**
-   * Open one comparison as its own tab.
-   * @param target - which file, which side, and which repository node.
-   */
-  readonly openDiff: (target: DiffTarget) => void;
 }
 
 /** The body's composed props. */
@@ -70,13 +81,28 @@ function stateLine(status: GitState['status'], t: TranslateNS<'dshGit'>): ReactN
 }
 
 /**
- * Draw the panel: header, tree, history.
+ * Read the remembered list width.
  *
- * @param props - tab runtime (the Session and its lifetime), the store, the
- *   comparison opener, and copy.
+ * @returns the width in pixels, clamped to the bounds.
+ */
+function storedWidth(): number {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(WIDTH_KEY)
+    const value = raw === null ? Number.NaN : Number.parseFloat(raw)
+    if (!Number.isFinite(value)) return LIST_DEFAULT
+    return Math.min(LIST_MAX, Math.max(LIST_MIN, Math.round(value)))
+  } catch {
+    return LIST_DEFAULT
+  }
+}
+
+/**
+ * Draw the panel: header, the list, the comparison.
+ *
+ * @param props - tab runtime (the Session and its lifetime), the store, and copy.
  * @returns the panel.
  */
-export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyProps): ReactNode {
+export function GitBody({ useTabInfo, store, t, sessionId }: GitBodyProps): ReactNode {
   // One subscription to the store: every read below publishes through it, so two
   // tabs of this kind in one session draw the same repository.
   const [state, setState] = useState<GitState>(() => store.getSnapshot());
@@ -85,21 +111,53 @@ export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyPr
   const { tab } = useTabInfo();
   const signal = tab.signal;
   const rootRef = useRef<HTMLDivElement | null>(null);
+  // The comparison is re-read from the header; the counter is part of this
+  // component's state so the surface re-fetches without remounting.
+  const [diffAttempt, setDiffAttempt] = useState(0);
+  const { mode, wrap, selectMode, toggleWrap } = useDiffPreferences();
 
   /** Read the working state for this Session's repository. */
   const refresh = useCallback(async (): Promise<void> => {
     if (signal.aborted) return;
     store.beginStatus();
-    const result = await loadStatus(sessionId, undefined, signal);
+    const result = await loadStatus(sessionId, signal);
     if (signal.aborted) return;
     if (result.ok) store.endStatus(result.value);
     else store.failStatus(result.error);
   }, [sessionId, signal, store]);
 
+  /** Re-read the repository *and* the open comparison: one button, both panes. */
+  const refreshAll = useCallback(async (): Promise<void> => {
+    setDiffAttempt(value => value + 1)
+    await refresh()
+  }, [refresh]);
+
+  const status = state.status;
+  const repository = status.kind === 'ready' && status.value.isRepo ? status.value : undefined;
+
   // The first read.
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    // A tab that has just mounted is a different history: the list starts over.
+    return () => { store.select(undefined) };
+  }, [refresh, store]);
+
+  // The tab framework offers one page operation to whoever owns the tab's
+  // toolbar; a refresh here re-reads the repository from the same place the
+  // header's button does.
+  useEffect(() => tab.actions.bindCommands({ refresh: () => { void refreshAll() } }), [tab.actions, refreshAll]);
+
+  // While the reader is looking at changes, poll: the agent edits files with no
+  // push channel to announce it. The interval comes from the Host (config), and
+  // 0 means the operator turned polling off.
+  useEffect(() => {
+    const interval = repository?.autoRefreshMs ?? 0;
+    if (interval <= 0 || state.view === 'history') return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, interval);
+    return () => { clearInterval(timer) };
+  }, [repository?.autoRefreshMs, state.view, refresh]);
 
   // A reader who alt-tabbed to an editor and came back should not be looking at a
   // working tree from before their save. Watching the tree itself would cost more
@@ -112,30 +170,89 @@ export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyPr
     return () => { document.removeEventListener('visibilitychange', onVisible) };
   }, [refresh]);
 
-  const status = state.status;
-  const repository = status.kind === 'ready' && status.value.isRepo ? status.value : undefined;
-
   /**
-   * Open one changed file's comparison.
+   * Show one changed file's comparison in the right pane.
    *
-   * The side is chosen here rather than in the tab: a path the index has and the
+   * The side comes from the group the row is in: an entry the index has and the
    * working tree does not is a staged change, and everything else reads the
    * working tree — which is what a reader comparing their own edits expects.
    *
-   * @param file - the changed path.
-   * @param scope - the submodule it lives in, or `undefined` for the root.
+   * @param file - the changed path, spelled from this repository's root.
+   * @param source - which side the row's group compares.
    */
-  const openFile = (file: GitFileChange, scope: string | undefined): void => {
-    const stagedOnly = scope === undefined && repository !== undefined;
-    const stagedEntry = stagedOnly
-      && repository.staged.some(entry => entry.path === file.path)
-      && !repository.unstaged.some(entry => entry.path === file.path);
-    openDiff({
-      file: file.path,
-      source: stagedEntry ? 'staged' : 'worktree',
-      ...(scope === undefined ? {} : { scope }),
-    });
-  };
+  const selectFile = useCallback((file: GitFileChange, source: 'worktree' | 'staged'): void => {
+    store.select({ kind: 'file', file: file.path, source })
+  }, [store])
+
+  // The comparison target is derived from the selection, so it keeps its identity
+  // across polls and the pane does not re-mount (or re-fetch) on every tick.
+  //
+  // A row inside a submodule is listed under this repository's path and compared
+  // from the same path: the Host splits the submodule off itself, so the client
+  // never carries a second path space.
+  const target = useMemo<DiffTarget | undefined>(() => {
+    const selection = state.selection
+    if (selection === undefined || selection.kind !== 'file') return undefined
+    return { file: selection.file, source: selection.source }
+  }, [state.selection])
+
+  const commitHash = state.selection?.kind === 'commit' ? state.selection.hash : undefined
+
+  // The list pane's width, remembered so the divider stays where it was left.
+  const [listWidth, setListWidth] = useState(storedWidth)
+  const dragging = useRef(false)
+  const frame = useRef<number | undefined>(undefined)
+
+  /** Remember the width and repaint the panes on the next frame. */
+  const resize = useCallback((next: number): void => {
+    const clamped = Math.min(LIST_MAX, Math.max(LIST_MIN, Math.round(next)))
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+    frame.current = requestAnimationFrame(() => { setListWidth(clamped) })
+  }, [])
+
+  // Where the drag started: the pointer's x and the width it started from, so
+  // the divider tracks the pointer exactly instead of accumulating deltas.
+  const dragStart = useRef<{ readonly x: number; readonly width: number } | undefined>(undefined)
+
+  /** Follow the pointer while the divider is held. */
+  const beginDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    dragging.current = true
+    dragStart.current = { x: event.clientX, width: listWidth }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }, [listWidth])
+
+  useEffect(() => {
+    const onMove = (event: PointerEvent): void => {
+      const start = dragStart.current
+      if (!dragging.current || start === undefined) return
+      resize(start.width + (event.clientX - start.x))
+    }
+    const onUp = (): void => {
+      if (!dragging.current) return
+      dragging.current = false
+      dragStart.current = undefined
+      setListWidth((current) => {
+        try { localStorage.setItem(WIDTH_KEY, String(current)) } catch { /* storage may be unavailable */ }
+        return current
+      })
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+    }
+  }, [resize])
+
+  /** Reset the divider to its default width (double click). */
+  const resetWidth = useCallback((): void => {
+    setListWidth(LIST_DEFAULT)
+    try { localStorage.setItem(WIDTH_KEY, String(LIST_DEFAULT)) } catch { /* storage may be unavailable */ }
+  }, [])
 
   const line = stateLine(status, t);
   if (line !== null) {
@@ -147,8 +264,12 @@ export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyPr
     );
   }
 
+  const selection: FileSelection | undefined = state.selection === undefined || state.selection.kind === 'commit'
+    ? undefined
+    : { file: state.selection.file, source: state.selection.source }
+
   return (
-    <div className="dpg-root" ref={rootRef} data-git-root={repository?.root}>
+    <div className="dpg-root" ref={rootRef} data-git-root={repository?.root} data-git-busy={state.refreshing || undefined}>
       <div className="dpg-header">
         <span className="dpg-repo">
           <span className="dpg-repoName" data-git-repo title={repository?.root}>
@@ -183,40 +304,115 @@ export function GitBody({ useTabInfo, store, openDiff, t, sessionId }: GitBodyPr
             {t('view.history')}
           </button>
         </span>
-        <span className="dpg-pill">
-          <button
-            type="button"
-            className="dpg-pillSegment dpg-pillIcon"
-            aria-label={t('reload')}
-            data-git-refresh
-            onClick={() => { void refresh() }}
-          >
-            <IconRefreshOutlineRegular />
-          </button>
+        {/* One control row for the whole panel. The comparison's layout choices
+            and the reload are *panel* controls, not per-comparison ones: they
+            stay drawn whether or not a file is open, because a reader reaching
+            for them should not have to find out that the row changes shape. The
+            reload is a single button — a second one inside the comparison would
+            be two icons meaning the same thing. */}
+        <span className="dpg-pill" role="group" aria-label={t('diff.group')} data-git-diff-group>
+          <Tooltip label={t(mode === 'split' ? 'diff.unified' : 'diff.split')} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className="dpg-pillSegment dpg-pillIcon"
+              aria-pressed={mode === 'split'}
+              aria-label={t('diff.splitAria')}
+              data-diff-tool="split"
+              onClick={() => { selectMode(mode === 'split' ? 'unified' : 'split') }}
+            >
+              {mode === 'split' ? <IconCompareSplitOutlineRegular /> : <IconFlatListOutlineRegular />}
+            </button>
+          </Tooltip>
+          <Tooltip label={t(wrap ? 'diff.nowrap' : 'diff.wrap')} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className="dpg-pillSegment dpg-pillIcon"
+              aria-pressed={wrap}
+              aria-label={t('diff.wrapAria')}
+              data-diff-tool="wrap"
+              onClick={toggleWrap}
+            >
+              <IconWrapLinesOutlineRegular />
+            </button>
+          </Tooltip>
+          <Tooltip label={t('reload')} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className="dpg-pillSegment dpg-pillIcon"
+              aria-label={t('reload')}
+              data-git-refresh
+              onClick={() => { void refreshAll() }}
+            >
+              <IconRefreshOutlineRegular />
+            </button>
+          </Tooltip>
         </span>
       </div>
-      <div className="dpg-body">
-        {state.view === 'changes' && (
+      <div className="dpg-split">
+        <div className="dpg-list" style={{ width: listWidth + 'px' }} data-git-list>
           <div className="dpg-scroll dpg-tree">
-            <ChangesView
-              status={repository}
+            {state.view === 'changes' && (
+              <ChangesView
+                status={repository}
+                collapsed={state.collapsed}
+                selected={selection}
+                onToggle={key => { store.toggleCollapsed(key); }}
+                onSelect={selectFile}
+                t={t}
+              />
+            )}
+            {state.view === 'history' && (
+              <HistoryPanel
+                sessionId={sessionId}
+                signal={signal}
+                selectedHash={commitHash}
+                onOpenCommit={hash => { store.select({ kind: 'commit', hash }) }}
+                t={t}
+              />
+            )}
+          </div>
+        </div>
+        {/* The divider: a 9px hit area straddling the seam, with the visible
+            hairline drawn inside it, so the two panes read as one surface. */}
+        <div
+          className="dpg-divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('split.resize')}
+          aria-valuemin={LIST_MIN}
+          aria-valuemax={LIST_MAX}
+          aria-valuenow={listWidth}
+          data-git-divider
+          onPointerDown={beginDrag}
+          onDoubleClick={resetWidth}
+        />
+        <div className="dpg-detail" data-git-detail>
+          {/* The pane key carries the whole target, so switching files remounts
+              the surface (fresh reads, fresh scroll) while a poll of the list
+              leaves it alone: the selected file did not change. */}
+          {target !== undefined && (
+            <DiffSurface
+              key={'file:' + diffKey(target)}
               sessionId={sessionId}
+              target={target}
               signal={signal}
-              collapsed={state.collapsed}
-              onToggle={key => { store.toggleCollapsed(key) }}
-              onSelect={openFile}
+              attempt={diffAttempt}
               t={t}
             />
-          </div>
-        )}
-        {state.view === 'history' && (
-          <HistoryPanel
-            sessionId={sessionId}
-            signal={signal}
-            onOpenDiff={target => { openDiff(target) }}
-            t={t}
-          />
-        )}
+          )}
+          {target === undefined && commitHash !== undefined && (
+            <CommitTab
+              key={'commit:' + commitHash}
+              sessionId={sessionId}
+              hash={commitHash}
+              signal={signal}
+              t={t}
+            />
+          )}
+          {target === undefined && commitHash === undefined && (
+            <p className="dpg-diffStatus" data-git-detail="empty">{t('diff.pickFile')}</p>
+          )}
+        </div>
       </div>
     </div>
   );

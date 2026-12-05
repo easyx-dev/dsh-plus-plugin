@@ -50,8 +50,10 @@ export function buildTree<T extends { path: string }>(files: readonly T[]): Chan
         child = { name: segment, path, children: [], file: undefined }
         node.children.push(child)
       }
-      // A path cannot be both a directory and a file in one repository, so the
-      // last segment always belongs to this file.
+      // The last segment normally belongs to a file. The one exception is a
+      // submodule: its pointer row and the files folded in from inside it share
+      // the same path, so the node keeps both — it is drawn as a directory and
+      // its own pointer row is listed first (as ucode does).
       if (index === segments.length - 1) (child as { file: T | undefined }).file = file
       node = child
     })
@@ -71,8 +73,10 @@ export function buildTree<T extends { path: string }>(files: readonly T[]): Chan
  * @returns the number of file nodes beneath it.
  */
 export function countFiles<T>(node: ChangeNode<T>): number {
-  if (node.file !== undefined) return 0
-  return node.children.reduce((total, child) => total + (child.file === undefined ? countFiles(child) : 1), 0)
+  // A submodule node is both a change of its own (the pointer) and a directory
+  // of changes inside it; both count.
+  const self = node.file === undefined ? 0 : 1
+  return node.children.reduce((total, child) => total + countFiles(child), self)
 }
 
 /**
@@ -88,6 +92,30 @@ export function totalsOf(files: readonly GitFileChange[]): { additions: number; 
     }),
     { additions: 0, deletions: 0 },
   )
+}
+
+/**
+ * The distinct status letters a node's subtree carries, in the order a row
+ * should show them.
+ *
+ * Used by directory rows (and by a submodule, which is a directory whose own
+ * pointer row is its first child): the row says what is inside it rather than
+ * pretending to be one of them.
+ *
+ * @param node - the node to summarise.
+ * @returns the letters present under it, de-duplicated and ordered.
+ */
+export function marksOf<T>(node: ChangeNode<T>, markOf: (file: T) => string): readonly string[] {
+  // Ignored entries ('!') never reach here: the Host drops them while parsing,
+  // so they are not in this order either.
+  const order = ['U', 'A', 'M', 'D', 'R', 'C', 'T']
+  const seen = new Set<string>()
+  const collect = (current: ChangeNode<T>): void => {
+    if (current.file !== undefined) seen.add(markOf(current.file))
+    for (const child of current.children) collect(child)
+  }
+  collect(node)
+  return order.filter(letter => seen.has(letter))
 }
 
 /** The single letter a row shows for each status. */

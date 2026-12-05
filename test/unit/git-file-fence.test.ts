@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readFileDiff } from '../../packages/git-diff/src/git/diff.ts'
+import { readContents } from '../../packages/git-diff/src/git/contents.ts'
 import { assertRepoRelative, GitRequestError } from '../../packages/git-diff/src/git/paths.ts'
 import { createGitContext, type ScriptedHandler } from '../helpers/git-context.ts'
 import { makeTempDir, removeDir } from '../helpers/temp.ts'
@@ -38,16 +38,15 @@ describe('工作树文件的读取范围', () => {
       symlinkSync(join(work, 'outside.txt'), join(root, 'link.txt'))
       const { ctx } = createGitContext({ handler: scripted })
 
-      const diff = await readFileDiff(
+      const contents = await readContents(
         ctx,
         'git',
         { root, file: 'link.txt', source: 'worktree' },
-        false,
         signal(),
         10_000,
       )
-      expect(diff.newText).toBeNull()
-      expect(diff.textTruncated).toBe(false)
+      // A symlink is not a regular file, so the working-tree side is absent.
+      expect(contents.new).toBeUndefined()
     } finally {
       await removeDir(work)
     }
@@ -61,15 +60,15 @@ describe('工作树文件的读取范围', () => {
     const writer = execFile('sh', ['-c', `sleep 0.3; printf hi > ${JSON.stringify(fifo)}`])
     try {
       const { ctx } = createGitContext({ handler: scripted })
-      const diff = await readFileDiff(
+      const contents = await readContents(
         ctx,
         'git',
         { root, file: 'pipe.txt', source: 'worktree' },
-        false,
         signal(),
         10_000,
       )
-      expect(diff.newText).toBeNull()
+      // A FIFO would block a plain read; lstat keeps it out entirely.
+      expect(contents.new).toBeUndefined()
     } finally {
       writer.kill('SIGKILL')
       await removeDir(root)

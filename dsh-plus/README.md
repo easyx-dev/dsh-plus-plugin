@@ -3,14 +3,17 @@
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）开发的私人专用公网访问插件：
 把不在身边的机器/服务器上的 DSH，通过自建 relay 暴露到公网，让你能从任意浏览器远程操控它。
 
-本包由一个插件主入口和两个内部模块组成（模块不单独发布，构建时打进本包）：
+本包由一个插件主入口和三个内部模块组成（模块不单独发布，构建时打进本包）：
 
 | 模块 | 作用 |
 |---|---|
 | `remote` | 出站隧道 + 侧栏 Relay 入口与设备绑定弹窗 |
 | `markdown-ext` | 对话区 Markdown 增强（mermaid 围栏 → 可交互图表） |
+| `git-diff` | 工作台 Git：改动树 / 全部改动 / 提交历史 / 对比页（右栏标签） |
 
-> Git 改动树 / 历史 / 对比标签页（原 `git-diff` 模块）已移除：DSH 官方已提供该界面。
+> 对比页由 `@git-diff-view/react`（与内部项目 ucode 同一个组件）绘制，随包以懒加载分块
+> `dist/client.diff.js` 交付；语法高亮接的是 DSH 自己的 shiki，配色映射到 `--dsw-alias-*`。
+> 只读：能看到 status / diff / 提交历史，不提供提交或暂存写操作。
 
 ## 安装
 

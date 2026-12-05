@@ -24,7 +24,7 @@ describe('Git 路由的错误映射', () => {
           ? { exitCode: 0, stdout: `${repo}\n` }
           : undefined,
     })
-    registerGitRoutes(ctx, { timeoutMs: 60, report: () => {} })
+    registerGitRoutes(ctx, { timeoutMs: 60, autoRefreshMs: 0, report: () => {} })
 
     const handler = routes.get(GIT_STATUS_PATH)
     expect(handler).toBeDefined()
@@ -43,7 +43,7 @@ describe('Git 路由的错误映射', () => {
 
   it('普通的无效请求仍是 400 git/invalid-request', async () => {
     const { ctx, routes } = createGitContext({ cwd: repo })
-    registerGitRoutes(ctx, { timeoutMs: 10_000, report: () => {} })
+    registerGitRoutes(ctx, { timeoutMs: 10_000, autoRefreshMs: 0, report: () => {} })
 
     const handler = routes.get(GIT_SHOW_PATH)
     expect(handler).toBeDefined()

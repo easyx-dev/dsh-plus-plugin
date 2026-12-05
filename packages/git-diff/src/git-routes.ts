@@ -26,7 +26,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { readContents } from './git/contents.js'
 import { readFileDiff } from './git/diff.js'
 import { readCommit, readLog } from './git/log.js'
-import { assertListed, assertRef, assertRepoRelative, changedPaths, GitRequestError } from './git/paths.js'
+import { assertListed, assertRef, assertRepoRelative, changedPaths, GitRequestError, submoduleOf } from './git/paths.js'
 import { resolveRepository } from './git/repo.js'
 import { resolveGit } from './git/run.js'
 import { statusPayload, readStatus, readSubmodules } from './git/status.js'
@@ -43,6 +43,11 @@ export const GIT_SHOW_PATH = '/api/git.show'
 export interface GitRouteOptions {
   /** Wall-clock budget for one git command, from the plugin's config. */
   readonly timeoutMs: number
+  /**
+   * The panel's auto-refresh interval, echoed on every status answer so the
+   * browser keeps one number instead of a private copy.
+   */
+  readonly autoRefreshMs: number
   /** Diagnostic sink, one line per reported event. */
   readonly report: (message: string) => void
 }
@@ -190,6 +195,38 @@ async function scopeOf(
 }
 
 /**
+ * Split a changed path into the repository it lives in and the path inside it.
+ *
+ * An entry folded in from a submodule is listed under the parent's path
+ * (`vendor/lib/src/a.ts`) because that is what the tree shows, but git has to
+ * run inside the submodule and be asked for `src/a.ts`. The in-repo path is
+ * derived from the submodule path the status entry carries, never from string
+ * arithmetic on the caller's input: a submodule named like a prefix of another
+ * path must not be able to swallow it.
+ *
+ * The submodule's **own** pointer row is the one path that must stay in the
+ * parent: `sub` carries `submodule: 'sub'`, but what changed there is the
+ * gitlink recorded in *this* repository, so a comparison of it reads
+ * `Subproject commit <old>` → `<new>` from here. Only a path strictly inside
+ * the submodule (`sub/src/a.ts`) moves to the submodule's own repository.
+ *
+ * @param root - the Session repository's root.
+ * @param path - a changed path from the status result.
+ * @param submodule - the submodule the status entry says it came from.
+ * @returns where to run git, and the path to name inside that repository.
+ */
+function targetOf(root: string, path: string, submodule: string | undefined): { root: string; file: string } {
+  // The pointer row: the change is the gitlink, and the gitlink lives here.
+  if (submodule === undefined || path === submodule) return { root, file: path }
+  assertRepoRelative(submodule)
+  if (!path.startsWith(submodule + '/')) {
+    throw new GitHttpError(400, 'git/invalid-request', `path is not inside its submodule: ${path}`)
+  }
+  const file = assertRepoRelative(path.slice(submodule.length + 1))
+  return { root: `${root}/${submodule}`, file }
+}
+
+/**
  * Read the working state, which several routes need for its changed-path set.
  *
  * @param ctx - plugin context.
@@ -236,7 +273,7 @@ async function handleStatus(
   const scope = await scopeOf(ctx, sessionId, signal, options.timeoutMs, url.searchParams.get('submodule') ?? undefined)
   const groups = await readStatus(ctx, executable, scope.root, signal, options.timeoutMs)
   options.report(`git status: ${scope.root} (${String(groups.staged.length)} staged, ${String(groups.unstaged.length)} unstaged)`)
-  return sendJson(200, statusPayload(scope.root, groups, scope.submodulePath))
+  return sendJson(200, statusPayload(scope.root, groups, scope.submodulePath, options.autoRefreshMs))
 }
 
 /**
@@ -281,9 +318,10 @@ async function handleDiff(
 
   const state = await readWorkingState(ctx, scope, signal, options.timeoutMs)
   assertListed(file, state.paths)
+  const where = targetOf(scope.root, file, submoduleOf(state.groups, file))
   allowUntracked = state.groups.untracked.some(entry => entry.path === file)
   options.report(`git diff: ${source}:${file}`)
-  return sendJson(200, await readFileDiff(ctx, scope.executable, { root: scope.root, file, source }, allowUntracked, signal, options.timeoutMs))
+  return sendJson(200, await readFileDiff(ctx, scope.executable, { root: where.root, file: where.file, source }, allowUntracked, signal, options.timeoutMs))
 }
 
 /**
@@ -328,7 +366,8 @@ async function handleContents(
 
   const state = await readWorkingState(ctx, scope, signal, options.timeoutMs)
   assertListed(file, state.paths)
-  return sendJson(200, await readContents(ctx, scope.executable, { root: scope.root, file, source }, signal, options.timeoutMs))
+  const where = targetOf(scope.root, file, submoduleOf(state.groups, file))
+  return sendJson(200, await readContents(ctx, scope.executable, { root: where.root, file: where.file, source }, signal, options.timeoutMs))
 }
 
 /**

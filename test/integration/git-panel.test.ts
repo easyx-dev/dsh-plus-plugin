@@ -60,6 +60,10 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     gitAt(fixture, ['commit', '--quiet', '-m', 'add submodule'])
     writeFileSync(join(fixture, 'sub/inner.txt'), 'inner one\ninner two\n')
     gitAt(join(fixture, 'sub'), ['commit', '--quiet', '-am', 'inner second'])
+    // One uncommitted edit *inside* the submodule: its pointer is clean, so the
+    // only thing this repository can say about the submodule is the changes
+    // folded in from inside it.
+    writeFileSync(join(fixture, 'sub/inner.txt'), 'inner one\ninner edited\n')
 
     writeFileSync(join(fixture, 'staged.txt'), 'staged base\nstaged edit\n')
     gitAt(fixture, ['add', 'staged.txt'])
@@ -162,11 +166,37 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     const sub = (value?.submodules ?? []).find((entry: any) => entry.path === 'sub')
     check(sub !== undefined && sub.name === 'sub', 'the submodule is listed as its own node')
     check(sub?.commitChanged === true, 'a submodule whose checked-out commit moved says so')
-    check(sub?.dirty === false, 'a submodule with nothing uncommitted is not called dirty')
+    check(sub?.dirty === true, 'a submodule with uncommitted work inside says so')
     check(sub?.uninitialized === false, 'an initialized submodule is not called uninitialized')
     check(typeof sub?.head === 'string' && sub.head !== '', 'the submodule reports the commit it has checked out')
     const recorded = execFileSync('git', ['rev-parse', ':sub'], { cwd: fixture }).toString().trim()
     check(sub?.head !== recorded, 'the checked-out commit differs from the one the parent records')
+
+    // A submodule's contents are folded into this repository's change set — the
+    // tree draws one tree, not a stub row plus a detached list — so its pointer
+    // row and the file it holds are entries here, marked with the submodule they
+    // came from. The pointer is the change a parent commit records; the file
+    // inside is compared inside the submodule.
+    const all = [...staged, ...unstaged, ...untracked, ...(value?.conflicted ?? [])]
+    const pointer = all.find((entry: any) => entry.path === 'sub')
+    check(pointer !== undefined && pointer.gitlink === true, 'the submodule pointer is a change of its own')
+    check(pointer?.submodule === 'sub', 'the pointer row says which submodule it belongs to')
+    // The pointer row is a comparison of *this* repository's gitlink: it must
+    // read from here, not from inside the submodule (where the path does not
+    // name a blob at all).
+    const pointerDiff = (await git('diff', { file: 'sub', source: 'worktree' })).json as any
+    check(pointerDiff?.path === 'sub', 'the pointer row compares in the parent repository', String(pointerDiff?.path))
+    check((pointerDiff?.hunks ?? []).flatMap((hunk: any) => hunk.lines).some((line: string) => line.includes('Subproject commit')), 'the pointer comparison shows the gitlink move')
+    const pointerSides = (await git('contents', { file: 'sub', source: 'worktree' })).json as any
+    check(pointerSides?.old === undefined || typeof pointerSides.old.text === 'string', 'the pointer row has readable sides')
+
+    const inner = all.find((entry: any) => entry.path === 'sub/inner.txt')
+    check(inner !== undefined, "a submodule's own change is listed under the submodule's path")
+    check(inner?.submodule === 'sub' && inner?.gitlink === undefined, 'only the pointer row is a gitlink')
+    check(
+      all.some((entry: any) => entry.path === 'sub/inner.txt' && entry.status === 'modified'),
+      "the submodule's inner edit is reported as an ordinary modification",
+    )
   })
 
   it('returns comparisons for the worktree, the index and commits', async () => {
@@ -175,10 +205,22 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     check(diff?.path === 'tracked.txt' && diff?.binary === false, 'the working-tree comparison parsed')
     const lines = (diff?.hunks ?? []).flatMap((hunk: any) => hunk.lines)
     check(lines.length > 0 && lines.every((line: string) => /^[+ -]/.test(line)), 'every hunk line keeps its marker')
-    check(typeof diff?.oldText === 'string' && typeof diff?.newText === 'string', 'both sides of the file travel')
-    check(diff?.oldText === execFileSync('git', ['show', 'HEAD:tracked.txt'], { cwd: fixture }).toString(), 'the old side is the file as git has it')
-    check(diff?.newText === readFileSync(join(fixture, 'tracked.txt'), 'utf8'), 'the new side is the file on disk')
-    check(diff?.textTruncated === false, 'a small file is not cut')
+
+    // The whole-file sides are their own read: the diff component parses the
+    // patch against them to print the unchanged regions the hunks leave out.
+    const contents = (await git('contents', { file: 'tracked.txt', source: 'worktree' })).json as any
+    check(contents?.path === 'tracked.txt', 'the contents route names the file')
+    check(typeof contents?.old?.text === 'string' && contents.old.binary === false, 'the old side is whole text')
+    check(contents?.old?.text === execFileSync('git', ['show', ':tracked.txt'], { cwd: fixture }).toString(), 'the old side is the staged blob')
+    check(typeof contents?.new?.text === 'string', 'the new side is whole text')
+    check(contents?.new?.text === readFileSync(join(fixture, 'tracked.txt'), 'utf8'), 'the new side is the file on disk')
+    check(contents?.old?.truncated === false && contents?.new?.truncated === false, 'a small file is not cut')
+
+    // The unchanged-region text must line up with the hunk numbering: hunk
+    // line numbers index into these sides.
+    const oldLines = String(contents?.old?.text ?? '').split('\n')
+    check(lines.some((line: string) => line.startsWith('+')), 'the working-tree comparison has an addition')
+    check(oldLines.length > 0, 'the old side has lines to index into')
     const gitDiff = execFileSync('git', ['diff', '-U3', '--', 'tracked.txt'], { cwd: fixture }).toString()
     const gitAdds = gitDiff.split('\n').filter((line) => line.startsWith('+') && !line.startsWith('+++')).length
     check(gitAdds === diff?.additions, 'the additions match git diff')
@@ -190,10 +232,11 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
 
     const untracked = (await git('diff', { file: 'brand new.txt', source: 'worktree' })).json as any
     check(untracked?.status === 'added' && (untracked?.hunks ?? []).length > 0, 'an untracked file compares against the null path')
-    check(untracked?.oldText === null && typeof untracked?.newText === 'string', 'an addition carries no old side')
+    const untrackedContents = (await git('contents', { file: 'brand new.txt', source: 'worktree' })).json as any
+    check(untrackedContents?.old === undefined, 'an addition has no old side')
+    check(typeof untrackedContents?.new?.text === 'string' && untrackedContents.new.binary === false, 'an addition still has its text')
 
     const binary = (await git('diff', { file: 'blob.bin', source: 'worktree' })).json as any
-    check(binary?.oldText === null && binary?.newText === null, 'a binary comparison carries no text on either side')
     check(binary?.binary === true, 'a binary file is refused, not expanded')
     check((binary?.hunks ?? []).length === 0, 'a binary comparison carries no hunks')
   })
@@ -211,7 +254,15 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     check((log?.commits ?? []).length >= 2, 'a submodule has its own history')
     const diff = (await git('diff', { file: 'inner.txt', source: 'commit', commit: 'HEAD', submodule: 'sub' })).json as any
     check((diff?.hunks ?? []).length > 0, "a submodule file's commit comparison parses")
-    check(diff?.oldText !== null && diff?.newText !== null, 'both sides of the submodule file travel')
+    const sides = (await git('contents', { file: 'inner.txt', source: 'commit', commit: 'HEAD', submodule: 'sub' })).json as any
+    check(sides?.old !== undefined && sides?.new !== undefined, 'both sides of the submodule file travel')
+
+    // A folded entry is addressed by its parent-relative path: the Host derives
+    // the submodule from the status entry and runs git inside it, so the caller
+    // never has to know (or be trusted with) the split.
+    const folded = (await git('diff', { file: 'sub/inner.txt', source: 'worktree' })).json as any
+    check(folded?.path === 'inner.txt', 'a folded submodule path compares inside the submodule', String(folded?.path))
+    check((folded?.hunks ?? []).length > 0, "the folded comparison reads the submodule's own working tree")
   })
 
   it('pages history and expands a commit', async () => {
@@ -228,6 +279,15 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     const shown = target === undefined ? undefined : ((await git('show', { commit: target.hash })).json as any)
     check(target !== undefined && shown?.commit?.hash === target.hash, 'show returns the named commit')
     check((shown?.files ?? []).some((file: any) => file.path === 'sub'), 'a commit that added a submodule lists the gitlink path')
+
+    // A gitlink in a commit has no blob on either side: `HEAD:sub` names a
+    // commit in another repository, which git refuses as "bad object". That is
+    // an absent side, not a failure — a commit card is drawn for every changed
+    // file, so a 500 here would replace the whole detail view with an error.
+    const gitlinkCommit = target === undefined ? undefined : await git('contents', { file: 'sub', source: 'commit', commit: target.hash })
+    check(gitlinkCommit !== undefined && gitlinkCommit.status === 200, 'a gitlink commit has readable sides', gitlinkCommit?.text?.slice(0, 200))
+    const gitlinkSides = gitlinkCommit?.json as any
+    check(gitlinkSides?.new === undefined, 'a gitlink names no blob on the new side', JSON.stringify(gitlinkSides).slice(0, 200))
     const earlier = full?.commits?.find((entry: any) => entry.hash !== target?.hash)
     const earlierShow = earlier === undefined ? undefined : ((await git('show', { commit: earlier.hash })).json as any)
     check((earlierShow?.files ?? []).some((file: any) => file.path === 'first.txt'), 'show lists the changed paths of a text commit')

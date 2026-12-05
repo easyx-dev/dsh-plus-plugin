@@ -16,6 +16,7 @@ const expectedFiles = [
   'package/assets/frpc/linux-arm64/frpc',
   'package/assets/frpc/linux-x64/frpc',
   'package/cordis.patch.yml',
+  'package/dist/client.diff.js',
   'package/dist/client.js',
   'package/dist/client.mermaid.js',
   'package/dist/index.js',
@@ -90,7 +91,11 @@ describe('packed npm package', () => {
     expect(client).toContain('__ModuleLoader__.load')
     expect(client).toContain('id: "@easyx/dsh-plus"')
     expect(client).toContain('dshRemote')
-    expect(client).not.toContain('dshGit')
+    // The Git workbench's tree, reads and chunk loader live in the startup
+    // bundle; the comparison component itself is a separate chunk.
+    expect(client).toContain('dshGit')
+    expect(client).toContain('DIFF_CHUNK = "./client.diff.js"')
+    expect(client).toContain('require.async(DIFF_CHUNK)')
     expect(client).not.toContain('require("node:')
   })
 
@@ -123,7 +128,9 @@ describe('packed npm package', () => {
     expect(cfg.frpcPath).toBe('')
     expect(cfg.commandFilesEnabled).toBe(true)
     expect('enrollCode' in cfg).toBe(false)
-    expect('gitEnabled' in cfg).toBe(false)
+    expect(cfg.gitEnabled).toBe(true)
+    expect(cfg.gitTimeoutMs).toBe(10_000)
+    expect(cfg.gitAutoRefreshMs).toBe(5_000)
     expect('designEnabled' in cfg).toBe(false)
   }, 180_000)
 })

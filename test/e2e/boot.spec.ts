@@ -43,7 +43,7 @@ test('loads and executes the plugin browser bundle', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
   const entry = await page.evaluate(() => {
-    const boot = (globalThis as unknown as { __DSH_BOOT__?: { entries?: { id: string; url: string; inject?: string[] }[] } }).__DSH_BOOT__
+    const boot = (globalThis as unknown as { __DSH_BOOT__?: { entries?: { id: string; url: string; rev?: string; inject?: string[] }[] } }).__DSH_BOOT__
     return boot?.entries?.find((item) => item.id === '@easyx/dsh-plus') ?? null
   })
   expect(entry, 'the boot graph should contain @easyx/dsh-plus').not.toBeNull()
@@ -59,9 +59,21 @@ test('loads and executes the plugin browser bundle', async ({ page }) => {
   expect(bundle).toContain('dshRemote')
   // The entry moved from a settings section to the sidebar foot.
   expect(bundle).toContain('sidebar.footer.action')
-  // The Git panel was deleted with packages/git-diff (docs/04 §8): its copy
-  // must not come back through the bundle. Same guard as bundle.test.ts.
-  expect(bundle).not.toContain('dshGit')
+  // The Git workbench lives in the startup bundle; its comparison component
+  // travels as a package-local chunk, which the platform serves next to it.
+  expect(bundle).toContain('dshGit')
+  expect(bundle).toContain('DIFF_CHUNK = "./client.diff.js"')
+  // Chunks are revisioned by the boot graph entry; an empty rev is accepted by
+  // the platform's matcher, so the path alone proves the file is served.
+  const rev = entry?.rev ?? ''
+  const chunk = await page.request.get(
+    base + '/plugins/@easyx/dsh-plus/client.diff.js' + (rev === '' ? '' : '?rev=' + encodeURIComponent(rev)),
+  )
+  expect(chunk.status(), 'the diff chunk should be served by the platform').toBe(200)
+  const chunkText = await chunk.text()
+  expect(chunkText).toContain('__ModuleLoader__.load')
+  expect(chunkText).toContain('chunk: "client.diff.js"')
+  expect(chunkText).toContain('diff-tailwindcss-wrapper')
 
   const panel = await page.request.get(base + '/dsh-plus/state')
   expect(panel.status()).toBe(200)

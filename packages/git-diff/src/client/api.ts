@@ -18,9 +18,10 @@
  * message the surface can show rather than an `undefined` three components later.
  */
 
-import type { GitDiffSource, GitFileDiffPayload, GitLogPayload, GitShowPayload, GitStatusResult } from './payload.js'
+import type { GitContentsPayload, GitDiffSource, GitFileDiffPayload, GitLogPayload, GitShowPayload, GitStatusResult } from './payload.js'
 import {
   GitPayloadError,
+  isContentsPayload,
   isFileDiffPayload,
   isLogPayload,
   isShowPayload,
@@ -45,6 +46,7 @@ export type GitResult<T> = { readonly ok: true; readonly value: T } | { readonly
 const ROUTES = {
   status: 'api/git.status',
   diff: 'api/git.diff',
+  contents: 'api/git.contents',
   log: 'api/git.log',
   show: 'api/git.show',
 } as const
@@ -109,16 +111,14 @@ async function readJson<T>(
  * Read one Session's working state.
  *
  * @param sessionId - the Session the panel belongs to.
- * @param scope - the submodule to read, or `undefined` for the Session's own repository.
  * @param signal - the caller's lifetime.
  * @returns the state, or the empty-state answer, or why there is none.
  */
 export function loadStatus(
   sessionId: string,
-  scope: string | undefined,
   signal: AbortSignal,
 ): Promise<GitResult<GitStatusResult>> {
-  return readJson(routeUrl(ROUTES.status, { sessionId, submodule: scope }), isStatusResult, signal)
+  return readJson(routeUrl(ROUTES.status, { sessionId }), isStatusResult, signal)
 }
 
 /**
@@ -128,7 +128,6 @@ export function loadStatus(
  * @param file - repository-relative path, as the status result listed it.
  * @param source - which side to compare against.
  * @param commit - revision, required for `source: 'commit'`.
- * @param scope - the submodule it lives in, or `undefined` for the Session's own repository.
  * @param signal - the caller's lifetime.
  * @returns the comparison, or why there is none.
  */
@@ -137,12 +136,38 @@ export function loadFileDiff(
   file: string,
   source: GitDiffSource,
   commit: string | undefined,
-  scope: string | undefined,
   signal: AbortSignal,
 ): Promise<GitResult<GitFileDiffPayload>> {
   return readJson(
-    routeUrl(ROUTES.diff, { sessionId, file, source, commit, submodule: scope }),
+    routeUrl(ROUTES.diff, { sessionId, file, source, commit }),
     isFileDiffPayload,
+    signal,
+  )
+}
+
+/**
+ * Read both sides of one comparison, for the diff component's unchanged regions.
+ *
+ * The parameters are the same pair `loadFileDiff` takes, because the two routes
+ * describe the same comparison: hunks on one, whole text on the other.
+ *
+ * @param sessionId - the Session the comparison belongs to.
+ * @param file - repository-relative path, as the status result listed it.
+ * @param source - which side to compare against.
+ * @param commit - revision, required for `source: 'commit'`.
+ * @param signal - the caller's lifetime.
+ * @returns the two sides, or why there is none.
+ */
+export function loadContents(
+  sessionId: string,
+  file: string,
+  source: GitDiffSource,
+  commit: string | undefined,
+  signal: AbortSignal,
+): Promise<GitResult<GitContentsPayload>> {
+  return readJson(
+    routeUrl(ROUTES.contents, { sessionId, file, source, commit }),
+    isContentsPayload,
     signal,
   )
 }
@@ -153,7 +178,6 @@ export function loadFileDiff(
  * @param sessionId - the Session the panel belongs to.
  * @param skip - commits to skip.
  * @param limit - page size.
- * @param scope - the submodule to read, or `undefined` for the Session's own repository.
  * @param signal - the caller's lifetime.
  * @returns the page, or why there is none.
  */
@@ -161,11 +185,10 @@ export function loadLog(
   sessionId: string,
   skip: number,
   limit: number,
-  scope: string | undefined,
   signal: AbortSignal,
 ): Promise<GitResult<GitLogPayload>> {
   return readJson(
-    routeUrl(ROUTES.log, { sessionId, skip: String(skip), limit: String(limit), submodule: scope }),
+    routeUrl(ROUTES.log, { sessionId, skip: String(skip), limit: String(limit) }),
     isLogPayload,
     signal,
   )
@@ -176,17 +199,15 @@ export function loadLog(
  *
  * @param sessionId - the Session the panel belongs to.
  * @param commit - revision.
- * @param scope - the submodule to read, or `undefined` for the Session's own repository.
  * @param signal - the caller's lifetime.
  * @returns the commit, or why there is none.
  */
 export function loadCommit(
   sessionId: string,
   commit: string,
-  scope: string | undefined,
   signal: AbortSignal,
 ): Promise<GitResult<GitShowPayload>> {
-  return readJson(routeUrl(ROUTES.show, { sessionId, commit, submodule: scope }), isShowPayload, signal)
+  return readJson(routeUrl(ROUTES.show, { sessionId, commit }), isShowPayload, signal)
 }
 
 /** A message for one failure, in the reader's terms rather than HTTP's. */

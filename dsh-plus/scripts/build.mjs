@@ -183,77 +183,118 @@ const clientSize = (await readFile(clientOutput)).byteLength
 if (clientSize === 0) fail('client.js is empty')
 
 // ---------------------------------------------------------------------------
-// Browser chunk: the Mermaid runtime
+// Browser chunks
 // ---------------------------------------------------------------------------
-// The runtime is a three-megabyte browser dependency that most conversations
-// never need, so it ships as a package-local chunk instead of entering the
-// startup bundle. The platform's loader fetches it when the client bootstrap
-// calls `require.async` (see `packages/markdown-ext/src/client/lazy.ts`).
+// Two dependencies are large enough that paying for them at startup would be
+// wrong: the Mermaid runtime (three megabytes) and the diff component with its
+// parser (about a megabyte). Both ship as package-local chunks, fetched by
+// `require.async` the first time a conversation needs a diagram or a comparison
+// is opened (see packages/markdown-ext/src/client/lazy.ts and
+// packages/git-diff/src/client/diff-runtime.ts).
 //
-// The chunk carries the same `__ModuleLoader__` envelope plus one field:
-// `chunk` names the file, which is what makes the loader register it under
+// A chunk carries the same `__ModuleLoader__` envelope plus one field: `chunk`
+// names the file, which is what makes the loader register it under
 // `<plugin-id>/<file-name>` instead of replacing the plugin's own factory.
-const chunkName = 'client.mermaid.js'
-const runtime = await build({
-  entryPoints: [resolve(packageDir, 'src/client/runtime-entry.ts')],
-  bundle: true,
-  write: false,
-  format: 'cjs',
-  platform: 'browser',
-  target: 'es2022',
-  charset: 'utf8',
-  define: { 'process.env.NODE_ENV': '"production"' },
-  legalComments: 'none',
-  logLevel: 'silent',
-  minify: true,
+//
+// Each entry is (file name, entry point, extra esbuild options, the name of the
+// constant the startup bundle uses). The links are asserted after the build:
+// the constant's value, the `require.async` call that consumes it, and the
+// chunk's own declaration all have to agree, because a rename on either side
+// would only surface as a runtime failure in a browser.
+
+/** The chunk the Mermaid enhancement fetches. */
+const MERMAID_CHUNK = 'client.mermaid.js'
+/** The chunk the Git workbench fetches when a comparison opens. */
+const DIFF_CHUNK = 'client.diff.js'
+
+/**
+ * Build one package-local chunk and write it next to the startup bundle.
+ *
+ * @param options - the chunk's file name, entry, and build settings.
+ * @returns the written file's size in bytes.
+ */
+async function buildChunk({ name, entry, options = {}, constant }) {
+  const result = await build({
+    entryPoints: [resolve(packageDir, entry)],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    target: 'es2022',
+    // A chunk is loaded by the same loader as the startup bundle, so it must
+    // request the platform's shared modules through the injected require
+    // instead of inlining a second copy of React or the UI primitives.
+    external: PLATFORM_MODULES,
+    charset: 'utf8',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    legalComments: 'none',
+    logLevel: 'silent',
+    minify: true,
+    ...options,
+  })
+  const chunk = result.outputFiles?.[0]
+  if (chunk === undefined) fail('esbuild produced no output for ' + name)
+
+  const body = chunk.text
+  for (const forbidden of ['require("node:', "require('node:", 'import.meta']) {
+    if (body.includes(forbidden)) {
+      fail(name + ' references a Node-only construct (' + forbidden + ')')
+    }
+  }
+  // A chunk must be self-contained: the loader cannot resolve a relative
+  // `client*.js` dependency from inside one.
+  if (/require\(\s*["']\.\/client[\w.-]*\.js["']\s*\)/.test(body)) {
+    fail(name + ' requires another package-local chunk')
+  }
+  // The chunk is fetched by a constant the startup bundle names; both sides must
+  // have been built against the same file name.
+  if (!clientBody.includes(constant + ' = "./' + name + '"')) {
+    fail('client.js does not name ' + name + ' as constant ' + constant)
+  }
+  if (!clientBody.includes('require.async(' + constant + ')')) {
+    fail('client.js does not request ' + name + ' through require.async(' + constant + ')')
+  }
+
+  const wrapper = 'window.__ModuleLoader__.load({\n' +
+    '  id: ' + JSON.stringify(PLUGIN_ID) + ',\n' +
+    '  chunk: ' + JSON.stringify(name) + ',\n' +
+    '  factory(require) {\n' +
+    '    var module = { exports: {} };\n' +
+    '    var exports = module.exports;\n' +
+    '    (function (module, exports, require) {\n' +
+    body + '\n' +
+    '    })(module, exports, require);\n' +
+    '    return module.exports;\n' +
+    '  },\n' +
+    '});\n'
+  if (!wrapper.includes('chunk: ' + JSON.stringify(name))) {
+    fail(name + ' does not declare its own chunk name')
+  }
+  const output = resolve(packageDir, 'dist', name)
+  await writeFile(output, wrapper, 'utf8')
+  const size = (await readFile(output)).byteLength
+  process.stdout.write('build: wrote dist/' + name + ' (' + String(size) + ' bytes)\n')
+  return size
+}
+
+const mermaidSize = await buildChunk({
+  name: MERMAID_CHUNK,
+  entry: 'src/client/runtime-entry.ts',
+  constant: 'RUNTIME_CHUNK',
 })
 
-const runtimeChunk = runtime.outputFiles?.[0]
-if (runtimeChunk === undefined) fail('esbuild produced no Mermaid runtime output')
-
-const runtimeBody = runtimeChunk.text
-for (const forbidden of ['require("node:', "require('node:", 'import.meta']) {
-  if (runtimeBody.includes(forbidden)) {
-    fail('the Mermaid runtime chunk references a Node-only construct (' + forbidden + ')')
-  }
-}
-// A chunk must be self-contained: the loader cannot resolve a relative
-// `client*.js` dependency from inside one.
-if (/require\(\s*["']\.\/client[\w.-]*\.js["']\s*\)/.test(runtimeBody)) {
-  fail('the Mermaid runtime chunk requires another package-local chunk')
-}
-
-const runtimeWrapper = 'window.__ModuleLoader__.load({\n' +
-  '  id: ' + JSON.stringify(PLUGIN_ID) + ',\n' +
-  '  chunk: ' + JSON.stringify(chunkName) + ',\n' +
-  '  factory(require) {\n' +
-  '    var module = { exports: {} };\n' +
-  '    var exports = module.exports;\n' +
-  '    (function (module, exports, require) {\n' +
-  runtimeBody + '\n' +
-  '    })(module, exports, require);\n' +
-  '    return module.exports;\n' +
-  '  },\n' +
-  '});\n'
-
-const runtimeOutput = resolve(packageDir, 'dist', chunkName)
-await writeFile(runtimeOutput, runtimeWrapper, 'utf8')
-
-// The bootstrap names the chunk once, as a constant, and the loader validates
-// that name when it resolves the request. A rename on either side would only
-// surface as a runtime failure in a browser, so all three links are pinned:
-// the constant's value, the require.async that consumes it, and the chunk's
-// own declaration.
-if (!clientBody.includes('RUNTIME_CHUNK = "./' + chunkName + '"')) {
-  fail('client.js does not name the runtime chunk as ./' + chunkName)
-}
-if (!clientBody.includes('require.async(RUNTIME_CHUNK)')) {
-  fail('client.js does not request the runtime chunk through require.async')
-}
-if (!runtimeWrapper.includes('chunk: ' + JSON.stringify(chunkName))) {
-  fail('the runtime chunk does not declare its own chunk name')
-}
-process.stdout.write('build: wrote dist/' + chunkName + ' (' + String((await readFile(runtimeOutput)).byteLength) + ' bytes)\n')
+// The diff component ships its stylesheet next to its code; the browser has no
+// CSS loader, so the sheet is inlined as text and injected into a <style> tag
+// by the chunk itself (see packages/git-diff/src/client/diff-theme.ts).
+const diffSize = await buildChunk({
+  name: DIFF_CHUNK,
+  entry: 'src/client/diff-entry.tsx',
+  constant: 'DIFF_CHUNK',
+  options: {
+    jsx: 'automatic',
+    loader: { '.css': 'text' },
+  },
+})
 
 // ---------------------------------------------------------------------------
 // Manifest prerequisites
@@ -265,5 +306,6 @@ if (!patch.split('\n').some((line) => line.trim() === '[]')) {
 
 process.stdout.write(
   `build: wrote dist/index.js (${String((await readFile(hostOutput)).byteLength)} bytes) ` +
-    `and dist/client.js (${String(clientSize)} bytes, ${String(PLATFORM_MODULES.length)} externals, id=${PLUGIN_ID})\n`,
+    `and dist/client.js (${String(clientSize)} bytes, ${String(PLATFORM_MODULES.length)} externals, id=${PLUGIN_ID}); ` +
+    `chunks ${String(mermaidSize)} + ${String(diffSize)} bytes\n`,
 )

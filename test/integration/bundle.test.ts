@@ -118,6 +118,17 @@ function evaluateBundle(): Registration {
         return () => {}
       },
     },
+    // The Git workbench registers two tab types and opens comparisons through
+    // the navigation service; the stub records both so the seats are visible.
+    sidebarRightTabs: {
+      register: (definition: { kind: string; id: string }) => {
+        registered.push('tabType:' + definition.kind + ':' + definition.id)
+        return () => {}
+      },
+    },
+    sidebarRight: {
+      openResource: (address: string) => { registered.push('openResource:' + address) },
+    },
   }
   mod.apply(ctx)
   return { id: manifest.name, factory, mod, saw, registered }
@@ -133,7 +144,7 @@ describe('browser bundle', () => {
     expect(Array.isArray(bundle.mod.inject)).toBe(true)
   })
 
-  it('registers the remaining modules and their seats', () => {
+  it('registers the modules and their seats', () => {
     expect(has('locale:dshRemote')).toBe(true)
     expect(has('locale:dshMarkdownExt')).toBe(true)
     // The relay entry moved out of Settings into the sidebar foot: it must wait
@@ -141,28 +152,36 @@ describe('browser bundle', () => {
     expect(has('inject:sidebar.footer.action')).toBe(true)
     expect(has('register:sidebar.footer.action:dsh-plus-relay')).toBe(true)
     expect(has('register:settings.section:dsh-plus-relay')).toBe(false)
+    // The Git workbench: one dictionary, one page type (its comparison is a pane
+    // inside the page, not a tab of its own), and the two keyed seats.
+    expect(has('locale:dshGit')).toBe(true)
+    expect(has('tabType:git:dsh-plus/git-diff')).toBe(true)
+    expect(has('register:sidebar.right.pane.tab:dsh-plus/git-diff')).toBe(true)
+    expect(has('register:sidebar.right.pane.tab.title:dsh-plus/git-diff')).toBe(true)
+    // No second tab type: a comparison is the detail of a selected row.
+    for (const needle of bundle.registered) {
+      soft(!needle.includes('git-diff/diff'), 'the comparison is not a separate tab type', needle)
+    }
     expect(bundle.mod.inject).toContain('slots')
     expect(bundle.mod.inject).toContain('locale')
+    expect(bundle.mod.inject).toContain('sidebarRightTabs')
+    expect(bundle.mod.inject).toContain('sidebarRight')
   })
 
-  it('drops the surfaces that belonged to the removed modules', () => {
-    // The Git panel registered two tab types; the design canvas a third. Both
-    // modules are gone (DSH now ships its own review/diff surface), so neither
-    // name may come back through this bundle.
-    for (const needle of bundle.registered) {
-      soft(!needle.includes('git-diff'), 'no git-diff registration', needle)
-      soft(!needle.includes('dshGit'), 'no Git dictionary', needle)
-      soft(!needle.includes('design'), 'no design registration', needle)
-    }
-    expect(bundle.mod.inject).not.toContain('sidebarRightTabs')
-    expect(bundle.mod.inject).not.toContain('sidebarRight')
+  it('keeps the comparison component in its own chunk', () => {
+    // The diff component is a megabyte; it must not be in the startup bundle.
+    // The loader's two links are what tie the bundle to the chunk file.
+    const source = readFileSync(bundlePath, 'utf8')
+    expect(source).toContain('DIFF_CHUNK = "./client.diff.js"')
+    expect(source).toContain('require.async(DIFF_CHUNK)')
+    expect(source).toContain('RUNTIME_CHUNK = "./client.mermaid.js"')
+    expect(source).toContain('require.async(RUNTIME_CHUNK)')
+    soft(!source.includes('diff-tailwindcss-wrapper'), 'the diff sheet is not in the startup bundle')
+    soft(!source.includes('@git-diff-view'), 'the diff component is not inlined into the startup bundle')
+    soft(!source.includes('@open-pencil'), 'bundle carries no OpenPencil code')
+    soft(source.includes('dpg-root'), 'bundle carries the Git panel chrome')
     // ui-sidebar is a package-row edge in dsh.client.inject, not a service the
     // bundle injects: naming it here would make the shell wait for a service.
     expect(bundle.mod.inject).not.toContain('sidebar')
-    const source = readFileSync(bundlePath, 'utf8')
-    soft(!source.includes('dshGit'), 'bundle carries no Git panel copy')
-    soft(!source.includes('dshResPane'), 'bundle carries no Git tab copy')
-    soft(!source.includes('@open-pencil'), 'bundle carries no OpenPencil code')
-    soft(!source.includes('dpg-diffLine'), 'bundle carries no Git diff grid')
   })
 })

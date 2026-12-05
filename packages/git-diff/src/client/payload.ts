@@ -28,6 +28,13 @@ export type GitFileStatus =
 
 /** One changed path, with its line counts when git reports them. */
 export interface GitFileChange {
+  /**
+   * Repository-relative path, always slash-separated.
+   *
+   * An entry that lives inside a submodule carries the whole path from *this*
+   * repository's root (`vendor/lib/src/a.ts`), so the change tree can fold the
+   * submodule into an ordinary directory — exactly as ucode does.
+   */
   readonly path: string
   readonly oldPath?: string
   readonly status: GitFileStatus
@@ -35,6 +42,20 @@ export interface GitFileChange {
   readonly additions: number | null
   /** Deleted lines; `null` for untracked, conflicted, binary, and rename entries. */
   readonly deletions: number | null
+  /**
+   * The submodule this entry lives in, when it does.
+   *
+   * Present on every entry folded in from a submodule, and on the submodule's
+   * own pointer row. The panel draws it as a marker on the row and uses it to
+   * address the comparison inside the right repository.
+   */
+  readonly submodule?: string
+  /**
+   * The entry is the submodule's pointer itself (a gitlink), not a file inside
+   * it. The panel marks those rows so a reader can tell "the pointer moved" from
+   * "a file inside changed".
+   */
+  readonly gitlink?: boolean
 }
 
 /**
@@ -87,6 +108,8 @@ export interface GitStatusPayload {
   readonly conflicted: readonly GitFileChange[]
   /** Submodules this repository has checked out; empty for most repositories. */
   readonly submodules: readonly GitSubmodule[]
+  /** How often the panel should re-read, in milliseconds; `0` means it does not. */
+  readonly autoRefreshMs?: number
   /** The path list hit the Host's entry cap, so entries are missing. */
   readonly truncated: boolean
 }
@@ -124,20 +147,32 @@ export interface GitFileDiffPayload {
   /** The hunk list hit the Host's line cap. */
   readonly truncated: boolean
   readonly hunks: readonly GitDiffHunk[]
-  /**
-   * The whole file on the old side, or `null` when that side has no file (an
-   * addition) or the comparison is binary.
-   *
-   * The browser does not diff these itself: it hands both sides to the
-   * platform's own comparison primitive, the one `ui-deliverables` and the tool
-   * cards use, so a diff here looks and behaves exactly like every other diff in
-   * the product.
-   */
-  readonly oldText: string | null
-  /** The whole file on the new side, or `null` when that side has no file (a deletion). */
-  readonly newText: string | null
-  /** One or both sides exceeded the content cap, so the comparison below is partial. */
-  readonly textTruncated: boolean
+}
+
+/**
+ * One side of a whole-file comparison, as `git.contents` serves it.
+ *
+ * `text` is absent exactly when there is no version on that side (an addition's
+ * old side, a deletion's new side) or when the side is binary; `truncated` says
+ * the inline cap cut the text. The browser hands the two sides to the diff
+ * component, which prints the unchanged regions the hunk payload omits.
+ */
+export interface GitFileVersion {
+  readonly text?: string
+  /** The side holds a NUL byte, so there is no text to print. */
+  readonly binary: boolean
+  /** The side exceeded the inline cap and its text was cut. */
+  readonly truncated: boolean
+}
+
+/** Both sides of one file's comparison, for expanding unchanged regions. */
+export interface GitContentsPayload {
+  /** Repository-relative path the comparison was requested for. */
+  readonly path: string
+  /** The old side; absent when that side has no file. */
+  readonly old?: GitFileVersion
+  /** The new side; absent when that side has no file. */
+  readonly new?: GitFileVersion
 }
 
 /** One commit as the history list shows it. */
@@ -226,11 +261,13 @@ const STATUSES: ReadonlySet<string> = new Set<GitFileStatus>([
  */
 export function isFileChange(value: unknown): value is GitFileChange {
   if (!isRecord(value)) return false
-  const { path, oldPath, status, additions, deletions } = value
+  const { path, oldPath, status, additions, deletions, submodule, gitlink } = value
   return isText(path)
     && typeof status === 'string' && STATUSES.has(status)
     && isCountOrNull(additions) && isCountOrNull(deletions)
     && (oldPath === undefined || isText(oldPath))
+    && (submodule === undefined || isText(submodule))
+    && (gitlink === undefined || typeof gitlink === 'boolean')
 }
 
 /** Validate a list of changed-file records. */
@@ -256,8 +293,9 @@ export function isStatusResult(value: unknown): value is GitStatusResult {
   if (!isRecord(value)) return false
   if (value.isRepo === false) return value.reason === 'not-a-repository' || value.reason === 'git-unavailable'
   if (value.isRepo !== true) return false
-  const { root, rootName, submodulePath, branch, ahead, behind, staged, unstaged, untracked, conflicted, submodules, truncated } = value
+  const { root, rootName, submodulePath, branch, ahead, behind, staged, unstaged, untracked, conflicted, submodules, truncated, autoRefreshMs } = value
   return isText(root) && isText(rootName) && typeof truncated === 'boolean'
+    && (autoRefreshMs === undefined || isCount(autoRefreshMs))
     && (submodulePath === undefined || isText(submodulePath))
     && (branch === undefined || typeof branch === 'string')
     && (ahead === undefined || isCount(ahead))
@@ -282,16 +320,34 @@ function isHunk(value: unknown): value is GitDiffHunk {
  */
 export function isFileDiffPayload(value: unknown): value is GitFileDiffPayload {
   if (!isRecord(value)) return false
-  const { path, oldPath, status, binary, additions, deletions, truncated, hunks, oldText, newText, textTruncated } = value
+  const { path, oldPath, status, binary, additions, deletions, truncated, hunks } = value
   return isText(path)
     && typeof status === 'string' && STATUSES.has(status)
     && typeof binary === 'boolean' && typeof truncated === 'boolean'
     && isCount(additions) && isCount(deletions)
     && (oldPath === undefined || isText(oldPath))
     && Array.isArray(hunks) && hunks.every(isHunk)
-    && (oldText === null || typeof oldText === 'string')
-    && (newText === null || typeof newText === 'string')
-    && typeof textTruncated === 'boolean'
+}
+
+/** Validate one side of a contents answer. */
+function isFileVersion(value: unknown): value is GitFileVersion {
+  if (!isRecord(value)) return false
+  const { text, binary, truncated } = value
+  return (text === undefined || typeof text === 'string')
+    && typeof binary === 'boolean' && typeof truncated === 'boolean'
+}
+
+/**
+ * Validate the contents route's answer.
+ * @param value - decoded JSON.
+ * @returns whether the value names a path and at most two well-formed sides.
+ */
+export function isContentsPayload(value: unknown): value is GitContentsPayload {
+  if (!isRecord(value)) return false
+  const { path, old, new: next } = value
+  return isText(path)
+    && (old === undefined || isFileVersion(old))
+    && (next === undefined || isFileVersion(next))
 }
 
 /** Validate one commit summary. */

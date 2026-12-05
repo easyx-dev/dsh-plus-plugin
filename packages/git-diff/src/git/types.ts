@@ -26,6 +26,13 @@ export type GitFileStatus =
 
 /** One changed path, with its line counts when git reports them. */
 export interface GitFileChange {
+  /**
+   * Repository-relative path, always slash-separated.
+   *
+   * An entry that lives inside a submodule carries the whole path from *this*
+   * repository's root (`vendor/lib/src/a.ts`), so the change tree can fold the
+   * submodule into an ordinary directory — exactly as ucode does.
+   */
   readonly path: string
   readonly oldPath?: string
   readonly status: GitFileStatus
@@ -33,6 +40,20 @@ export interface GitFileChange {
   readonly additions: number | null
   /** Deleted lines; `null` for untracked, conflicted, binary, and rename entries. */
   readonly deletions: number | null
+  /**
+   * The submodule this entry lives in, when it does.
+   *
+   * Present on every entry folded in from a submodule, and on the submodule's
+   * own pointer row. The panel draws it as a marker on the row and uses it to
+   * address the comparison inside the right repository.
+   */
+  readonly submodule?: string
+  /**
+   * The entry is the submodule's pointer itself (a gitlink), not a file inside
+   * it. The panel marks those rows so a reader can tell "the pointer moved" from
+   * "a file inside changed".
+   */
+  readonly gitlink?: boolean
 }
 
 /**
@@ -85,6 +106,8 @@ export interface GitStatusPayload {
   readonly conflicted: readonly GitFileChange[]
   /** Submodules this repository has checked out; empty for most repositories. */
   readonly submodules: readonly GitSubmodule[]
+  /** How often the panel should re-read, in milliseconds; `0` means it does not. */
+  readonly autoRefreshMs?: number
   /** The path list hit the Host's entry cap, so entries are missing. */
   readonly truncated: boolean
 }

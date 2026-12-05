@@ -228,12 +228,7 @@ export async function readSubmodules(
 ): Promise<GitSubmodule[]> {
   const links = await readGitlinks(ctx, executable, root, signal, timeoutMs)
   if (links.size === 0) return []
-  const probed = [...links].slice(0, STATUS_MAX_SUBMODULES)
-  return await Promise.all(
-    probed.map(([path, recorded]) =>
-      describeSubmodule(ctx, executable, `${root}/${path}`, recorded, path, signal, timeoutMs),
-    ),
-  )
+  return await describeSubmodules(ctx, executable, root, links, signal, timeoutMs)
 }
 
 /**
@@ -350,6 +345,7 @@ export async function readStatus(
   root: string,
   signal: AbortSignal,
   timeoutMs: number,
+  options: { readonly mergeSubmodules?: boolean } = {},
 ): Promise<Omit<GitStatusPayload, 'isRepo' | 'root' | 'rootName'>> {
   // The three reads are independent; running them together keeps one panel
   // refresh from costing three sequential round trips to the filesystem.
@@ -383,17 +379,203 @@ export async function readStatus(
     }
   }
 
-  const groups = parseStatus(
+  const parsed = parseStatus(
     status.stdout,
     parseNumstat(stagedNumstat.stdout),
     parseNumstat(unstagedNumstat.stdout),
     STATUS_MAX_FILES,
   )
-  const [branch, submodules] = await Promise.all([
+  const links = await readGitlinks(ctx, executable, root, signal, timeoutMs)
+  const [branch, submodules, folded] = await Promise.all([
     readBranch(ctx, executable, root, signal, timeoutMs),
-    readSubmodules(ctx, executable, root, signal, timeoutMs),
+    describeSubmodules(ctx, executable, root, links, signal, timeoutMs),
+    // A nested read does not expand its own submodules: one level is what the
+    // panel draws, and a recursive walk would multiply the reads per refresh.
+    options.mergeSubmodules === false
+      ? Promise.resolve(parsed)
+      : mergeSubmodules(ctx, executable, root, parsed, links, signal, timeoutMs),
   ])
-  return { ...groups, submodules, ...branch }
+  return { ...folded, submodules, ...branch }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Submodules, folded into the same buckets
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Whether a submodule is reported as changed by the porcelain.
+ *
+ * Only submodules the porcelain mentions are expanded: git honours the
+ * repository's own `diff.ignoreSubmodules`, and a submodule git considers clean
+ * should cost nothing.
+ *
+ * @param groups - the parsed working state.
+ * @param path - the submodule's path.
+ * @returns whether any bucket holds an entry for it.
+ */
+function appearsIn(groups: StatusGroups, path: string): boolean {
+  return groups.staged.some(entry => entry.path === path)
+    || groups.unstaged.some(entry => entry.path === path)
+    || groups.conflicted.some(entry => entry.path === path)
+}
+
+/** Re-sort by path: several sources contribute, and each is only sorted on its own. */
+function byPath(a: GitFileChange, b: GitFileChange): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+}
+
+/**
+ * Fold every changed submodule's own entries into the parent's buckets.
+ *
+ * A submodule's contents are part of this working tree — ucode draws them in the
+ * same change tree, with the submodule path as an ordinary directory — and the
+ * panel follows that: an entry inside a submodule is listed at
+ * `<submodule>/<path>` and carries the submodule it came from, so a row can be
+ * marked and a comparison can be addressed inside the right repository.
+ *
+ * The submodule's own porcelain row is kept only when the **pointer** moved. A
+ * row that merely says "contains modified content" would duplicate what the
+ * folded entries already say, and hiding it is what makes the tree read as one
+ * tree instead of a stub row plus a detached list.
+ *
+ * Buckets keep their own index semantics: an entry staged inside a submodule is
+ * staged here too, which is what lets the same `staged` / `worktree`
+ * comparison pair apply inside the submodule.
+ *
+ * @param ctx - plugin context.
+ * @param executable - resolved git path.
+ * @param root - absolute repository top level.
+ * @param groups - the parsed working state.
+ * @param links - gitlink paths → the commit the parent's index records.
+ * @param signal - caller lifetime.
+ * @param timeoutMs - wall-clock budget per git command.
+ * @returns the state with submodule contents folded in.
+ */
+async function mergeSubmodules(
+  ctx: Context,
+  executable: string,
+  root: string,
+  groups: StatusGroups,
+  links: ReadonlyMap<string, string>,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<StatusGroups> {
+  if (links.size === 0) return groups
+  const targets = [...links.keys()].filter(path => appearsIn(groups, path)).slice(0, STATUS_MAX_SUBMODULES)
+  if (targets.length === 0) return groups
+
+  const expanded = new Set(targets)
+  const merged: StatusGroups = {
+    staged: groups.staged.filter(entry => !expanded.has(entry.path)),
+    unstaged: groups.unstaged.filter(entry => !expanded.has(entry.path)),
+    untracked: [...groups.untracked],
+    conflicted: [...groups.conflicted],
+    submodules: groups.submodules,
+    truncated: groups.truncated,
+  }
+
+  const folded = await Promise.all(targets.map(async (path) => {
+    const recorded = links.get(path) ?? ''
+    const directory = `${root}/${path}`
+    const head = await runGit(ctx, executable, ['rev-parse', 'HEAD'], { cwd: directory, signal, timeoutMs })
+    // A deinitialized submodule leaves an empty directory behind: there is
+    // nothing inside to fold, but the parent still records a gitlink for it, so
+    // both pointer rows are kept below.
+    if (head.exitCode !== 0) {
+      return { path, recorded, headCommit: recorded, checkedOut: '', inner: undefined, initialized: false }
+    }
+    const checkedOut = head.stdout.trim()
+    const atHead = await runGit(ctx, executable, ['rev-parse', `HEAD:${path}`], { cwd: root, signal, timeoutMs })
+    const headCommit = atHead.exitCode === 0 ? atHead.stdout.trim() : ''
+    let inner: StatusGroups | undefined
+    try {
+      const nested = await readStatus(ctx, executable, directory, signal, timeoutMs, { mergeSubmodules: false })
+      // The nested read answers with the full payload shape; only the buckets
+      // and its own pointer facts are folded here.
+      inner = {
+        staged: [...nested.staged],
+        unstaged: [...nested.unstaged],
+        untracked: [...nested.untracked],
+        conflicted: [...nested.conflicted],
+        submodules: [...nested.submodules],
+        truncated: nested.truncated,
+      }
+    } catch {
+      // A submodule that cannot be read must not take the whole panel with it:
+      // the pointer row stays, which is what the parent itself reported.
+      inner = undefined
+    }
+    return { path, recorded, headCommit, checkedOut, inner, initialized: true }
+  }))
+
+  for (const item of folded) {
+    // Two pointer facts, and they are different changes: the parent's index
+    // against the parent's HEAD is *this* repository's staged pointer change,
+    // while the checked-out commit against the index is the unstaged one. A row
+    // that merely says "contains modified content" is dropped — the folded
+    // entries below already say exactly what changed inside.
+    // A deinitialized submodule can still have its pointer staged (the checkout
+    // that would move it has not run), so that row is kept as-is rather than
+    // compared against a HEAD it cannot read.
+    const stagedRow = groups.staged.find(entry => entry.path === item.path)
+    if (stagedRow !== undefined && (!item.initialized || item.recorded !== item.headCommit)) {
+      merged.staged.push({ ...stagedRow, submodule: item.path, gitlink: true })
+    }
+    const unstagedRow = groups.unstaged.find(entry => entry.path === item.path)
+    const pointerMoved = !item.initialized || item.checkedOut !== item.recorded
+    if (unstagedRow !== undefined && pointerMoved) {
+      merged.unstaged.push({ ...unstagedRow, submodule: item.path, gitlink: true })
+    }
+    if (item.inner === undefined) continue
+    const prefix = `${item.path}/`
+    /** Re-address one inner entry as a path of this repository. */
+    const fold = (entry: GitFileChange): GitFileChange => ({
+      ...entry,
+      path: prefix + entry.path,
+      ...(entry.oldPath === undefined ? {} : { oldPath: prefix + entry.oldPath }),
+      submodule: item.path,
+    })
+    merged.staged.push(...item.inner.staged.map(fold))
+    merged.unstaged.push(...item.inner.unstaged.map(fold))
+    merged.untracked.push(...item.inner.untracked.map(fold))
+    merged.conflicted.push(...item.inner.conflicted.map(fold))
+  }
+
+  return {
+    staged: merged.staged.sort(byPath),
+    unstaged: merged.unstaged.sort(byPath),
+    untracked: merged.untracked.sort(byPath),
+    conflicted: merged.conflicted.sort(byPath),
+    submodules: merged.submodules,
+    truncated: merged.truncated,
+  }
+}
+
+/**
+ * Describe every submodule the repository records, from an already-read index.
+ *
+ * @param ctx - plugin context.
+ * @param executable - resolved git path.
+ * @param root - absolute repository top level.
+ * @param links - gitlink paths → the commit the index records.
+ * @param signal - caller lifetime.
+ * @param timeoutMs - wall-clock budget per git command.
+ * @returns the submodules, in index order.
+ */
+async function describeSubmodules(
+  ctx: Context,
+  executable: string,
+  root: string,
+  links: ReadonlyMap<string, string>,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<GitSubmodule[]> {
+  const probed = [...links].slice(0, STATUS_MAX_SUBMODULES)
+  return await Promise.all(
+    probed.map(([path, recorded]) =>
+      describeSubmodule(ctx, executable, `${root}/${path}`, recorded, path, signal, timeoutMs),
+    ),
+  )
 }
 
 /**
@@ -401,18 +583,22 @@ export async function readStatus(
  *
  * @param root - absolute repository top level.
  * @param groups - the grouped working state.
+ * @param submodulePath - the submodule being read, when the answer is about one.
+ * @param autoRefreshMs - the configured refresh interval, echoed to the browser.
  * @returns the `isRepo: true` payload.
  */
 export function statusPayload(
   root: string,
-  groups: Omit<GitStatusPayload, 'isRepo' | 'root' | 'rootName' | 'submodulePath'>,
+  groups: Omit<GitStatusPayload, 'isRepo' | 'root' | 'rootName' | 'submodulePath' | 'autoRefreshMs'>,
   submodulePath?: string,
+  autoRefreshMs?: number,
 ): GitStatusPayload {
   return {
     isRepo: true,
     root,
     rootName: rootName(root),
     ...(submodulePath === undefined ? {} : { submodulePath }),
+    ...(autoRefreshMs === undefined ? {} : { autoRefreshMs }),
     ...groups,
   }
 }

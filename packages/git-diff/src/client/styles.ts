@@ -11,8 +11,8 @@
  * metrics (ui-sidebar-files FilesBody.module.css): the 38px header, the 5px/10px
  * row inset, the 18px indent per level, the same hover fill, the tertiary folder
  * glyph. Two trees in one column should not feel like two products. The diff
- * itself is not styled here at all — it is the platform's own block, which
- * carries its own sheet.
+ * body is not styled here at all — it is the diff component's own sheet, mapped
+ * onto our tokens by the chunk (see diff-theme.ts).
  *
  * Every colour is a theme token (`--dsw-alias-*`), so the panel follows the
  * application's light/dark switch without reading it.
@@ -36,15 +36,27 @@ const CSS = `
 .dpg-tool { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; color: var(--dsw-alias-label-secondary); background: transparent; border: 0; border-radius: var(--dsw-radius-md); cursor: pointer; }
 .dpg-tool:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 
-/* The panel is one column now that comparisons are their own tabs: the tree
-   takes the whole width, which is what lets a deep path stay readable in a
-   column the reader may have dragged narrow. */
-.dpg-body { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+/* The panel is two panes sharing one column, as the workbench is: the list keeps
+   a fixed width (the reader may drag it) and the comparison takes the rest. The
+   divider belongs to the split, not to either pane, so it is drawn once. */
+.dpg-split { display: flex; flex: 1 1 auto; align-items: stretch; min-height: 0; }
+.dpg-list { display: flex; flex: 0 0 auto; flex-direction: column; min-width: 0; min-height: 0; }
+.dpg-detail { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+/* The divider is a 9px hit area straddling the seam; the visible hairline is
+   drawn inside it, so the two panes read as one surface with a rule between. */
+.dpg-divider { position: relative; flex: 0 0 auto; width: 9px; cursor: col-resize; touch-action: none; }
+.dpg-divider::after { position: absolute; top: 0; bottom: 0; left: 4px; width: 0.5px; content: ''; background: var(--dsw-alias-border-l3); }
+.dpg-divider:hover::after, .dpg-divider:focus-visible::after { background: var(--dsw-alias-border-l4); }
+.dpg-divider:focus-visible { outline: none; }
+/* While the reader drags, the pointer must not select text in either pane. */
+.dpg-divider:active { cursor: col-resize; }
 .dpg-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 /* The tree's own scroller keeps the workspace tree's 2px bar inset and stable
    gutter so rows do not shift when the list starts overflowing. */
 .dpg-tree { margin-right: 2px; padding: 8px 0 8px 8px; scrollbar-gutter: stable; }
 .dpg-tree::-webkit-scrollbar-track { margin: 2px; }
+/* A re-read in flight: a hairline under the header, never a blanked panel. */
+.dpg-root[data-git-busy] .dpg-header { box-shadow: inset 0 -1px 0 var(--dsw-alias-interactive-bg-hover); }
 
 .dpg-level { margin: 0; padding: 0; list-style: none; }
 /* Every nested level indents by one step, as the file tree's does. */
@@ -75,15 +87,27 @@ const CSS = `
 .dpg-pillSegment[aria-pressed='true'] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .dpg-pillSegment:hover:not([aria-pressed='true']), .dpg-pillSegment:focus-visible { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .dpg-pillIcon { padding: 3px 5px; }
+/* The glyphs are 15px inside the pill's 24px segment: at their intrinsic size they
+   read as heavier than every other control in the header row. */
 .dpg-pillIcon svg { width: 15px; height: 15px; }
-/* A submodule is not a file to compare but a repository to open, so its row says
-   what state it is in rather than how many lines changed. */
-.dpg-submoduleState { flex: 0 0 auto; color: var(--dsw-alias-label-tertiary); font-size: 12px; white-space: nowrap; }
-.dpg-submoduleState[data-git-submodule-state] { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
-/* A submodule's contents, nested one level under the row that names it. The left
-   rule is what says "this belongs to that row" now that the row is a disclosure
-   rather than a place we navigated to. */
-.dpg-submoduleBody { margin-left: 9px; padding-left: 9px; border-left: 0.5px solid var(--dsw-alias-border-l3); }
+/* A submodule is folded into the tree as an ordinary directory; what sets it apart
+   is the mark, not a section of its own. The glyph rides the tertiary ink, like
+   every other row's, and the badge is a hairline capsule rather than a colour — a
+   coloured chip would shout louder than the file rows it sits among. */
+.dpg-submoduleGlyph { color: var(--dsw-alias-label-tertiary); }
+.dpg-submoduleBadge { flex: 0 0 auto; padding: 0 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 14px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 3px; }
+/* A directory's letters: the statuses present underneath it, so a closed folder
+   still says what changed inside without opening it. */
+.dpg-dirMarks { display: inline-flex; flex: 0 0 auto; gap: 1px; }
+/* A comparison inside a commit's file list sits in its own card so the reader can
+   tell one file's hunks from the next: the commit pane stacks many of them. */
+.dpg-commitPane { display: flex; flex-direction: column; min-height: 0; }
+.dpg-commitHash { flex: 0 0 auto; color: var(--dsw-alias-label-tertiary); font-family: var(--dsw-font-family); font-size: 12px; }
+.dpg-commitMeta { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; margin: 0; padding: 4px 16px 0; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dpg-commitBody { flex: 0 0 auto; max-height: 160px; margin: 4px 16px 0; padding: 6px 8px; overflow: auto; color: var(--dsw-alias-label-secondary); font-family: var(--dsw-font-markdown-code-block-font-family); font-size: 12px; line-height: 1.5; white-space: pre-wrap; background: var(--dsw-alias-bg-layer-1); border-radius: var(--dsw-radius-sm); }
+.dpg-commitFiles { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding: 8px 8px 16px; overflow: auto; }
+.dpg-commitFile { margin-bottom: 10px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
+.dpg-commitFileHead { position: sticky; top: 0; z-index: 1; padding: 5px 10px; background: var(--dsw-alias-bg-layer-1); border-bottom: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md) var(--dsw-radius-md) 0 0; font-size: 12px; }
 .dpg-added { flex: 0 0 auto; color: var(--dsw-alias-state-success-primary); font-size: 12px; }
 .dpg-deleted { flex: 0 0 auto; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
 .dpg-mark { flex: 0 0 auto; width: 12px; font-size: 12px; font-weight: 600; text-align: center; }
@@ -126,60 +150,34 @@ const CSS = `
 .dpg-more { display: block; width: 100%; padding: 6px 10px; color: var(--dsw-alias-link); font: inherit; font-size: 12px; text-align: left; background: transparent; border: 0; cursor: pointer; }
 .dpg-more:hover { text-decoration: underline; }
 
-/* The comparison tab: the same layout DSH's own review tab uses, so the two read
-   as one surface. Geometry and colour tokens are carried over deliberately —
-   3.5em number gutters, 22px rows, the diff fill/gutter/marker aliases. */
+/* The comparison surface: the header strip and the chunk's host. The comparison
+   body itself is drawn by the diff component, whose own sheet and token mapping
+   are installed by the chunk (see packages/git-diff/src/client/diff-theme.ts). */
 /* height:100% is what makes the pane own the scroll: without it the body sizes to
    its content and long comparisons leak past the tab instead of scrolling in it. */
-.dpg-diffRoot { --diff-empty-fill: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 50%, transparent); display: flex; flex-direction: column; box-sizing: border-box; width: 100%; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); }
+.dpg-single { display: flex; flex-direction: column; box-sizing: border-box; width: 100%; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); }
+.dpg-singleBody { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: auto; }
 .dpg-diffStatus { display: flex; gap: 12px; align-items: center; margin: 0; padding: 16px; color: var(--dsw-alias-label-secondary); font-size: 13px; }
-/* The comparison's own 38px header: the file name, its counts, and the tools — the
-   same strip DSH's review tab puts above a comparison. */
+/* The comparison's identity row: the file name and its counts. The layout
+   controls live in the panel header, so this strip only says *what* is being
+   compared — the same division DSH's review tab draws. */
 .dpg-diffHeader { display: flex; flex: 0 0 auto; gap: 6px; align-items: center; box-sizing: border-box; height: 38px; padding: 0 6px 0 8px; border-bottom: 0.5px solid var(--dsw-alias-border-l3); }
 .dpg-diffPath { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 12px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 /* The counts are code-shaped numbers, so they ride the code family: proportional
    digits make "+7" and "-3" sit at different widths from commit to commit. */
-.dpg-diffCounts { display: inline-flex; flex: none; gap: 6px; align-items: center; min-width: 0; margin-right: auto; color: var(--dsw-alias-label-tertiary); font-family: var(--ds-font-family-code); font-size: 12px; line-height: 20px; }
-.dpg-diffTools { display: inline-flex; flex: none; gap: 2px; align-items: center; margin-left: auto; }
-.dpg-diffTool { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 6px; color: var(--dsw-alias-label-secondary); background: transparent; border: 0; border-radius: var(--dsw-radius-sm); cursor: pointer; }
-/* The glyphs are 15px inside a 28px hit target, as the review tab's tools are; at
-   their intrinsic size they read as heavier than every other control in the row. */
-.dpg-diffTool svg { width: 15px; height: 15px; }
-.dpg-diffTool:hover:not(:disabled), .dpg-diffTool[aria-pressed='true'] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
-/* The pressed split toggle reads as "columns", so the glyph turns with it. */
-.dpg-diffTool[aria-pressed='true'] .dpg-compareIcon { transform: rotate(90deg); }
+.dpg-diffCounts { display: inline-flex; flex: none; gap: 6px; align-items: center; min-width: 0; margin-right: auto; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 20px; }
+.dpg-diffNote { margin: 0; padding: 4px 16px 8px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
 
-.dpg-diffBody { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding: 8px 0 16px; overflow: auto; font: var(--dsw-font-markdown-code-block); }
-/* One intrinsic-width track keeps every hunk and row painted across the
-   scrollable content, so a long line can be scrolled to instead of clipped. */
-.dpg-diffBody[data-review-view='unified']:not([data-review-wrap]), .dpg-diffColumn { display: grid; grid-template-columns: minmax(max-content, 100%); align-content: start; }
-.dpg-diffColumns { display: grid; flex: 1 1 auto; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
-/* Each pane scrolls, and the two are kept in step on both axes by the body. */
-.dpg-diffColumn { min-width: 0; overflow-x: scroll; overscroll-behavior: none; }
-.dpg-diffColumn + .dpg-diffColumn { border-left: 0.5px solid var(--dsw-alias-border-l3); }
-.dpg-diffHunk { margin-bottom: 8px; }
-.dpg-diffHunkHeader { padding: 4px 16px; color: var(--dsw-alias-label-tertiary); white-space: pre; }
-.dpg-diffNote { margin: 0; padding: 4px 16px 8px; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xs-13); }
-.dpg-diffLine { display: grid; grid-template-columns: 3.5em 3.5em 1.2em minmax(0, 1fr); box-sizing: border-box; min-height: 22px; line-height: 22px; white-space: pre; }
-.dpg-diffSplitLine { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 22px; line-height: 22px; white-space: pre; }
-.dpg-diffSideLine { display: grid; grid-template-columns: 3.5em max-content; box-sizing: border-box; min-width: 100%; width: max-content; min-height: 22px; line-height: 22px; white-space: pre; }
-.dpg-diffCell { display: grid; grid-template-columns: 3.5em minmax(0, 1fr); box-sizing: border-box; min-width: 0; }
-.dpg-diffCell + .dpg-diffCell { border-left: 0.5px solid var(--dsw-alias-border-l3); }
-.dpg-diffNumber { padding-right: 8px; color: var(--dsw-alias-label-tertiary); text-align: right; user-select: none; }
-.dpg-diffSign { text-align: center; user-select: none; }
-.dpg-diffText { padding-right: 16px; }
-/* Wrapped: the row grows and long tokens break, on both layouts. */
-.dpg-diffBody[data-review-wrap] .dpg-diffLine, .dpg-diffBody[data-review-wrap] .dpg-diffSplitLine { white-space: pre-wrap; }
-.dpg-diffBody[data-review-wrap] .dpg-diffText { overflow-wrap: anywhere; }
-.dpg-diff-add { --diff-gutter-fill: var(--dsw-alias-file-diff-added-gutter); --diff-marker: var(--dsw-alias-file-diff-added-marker); background: var(--dsw-alias-file-diff-added-bg); }
-.dpg-diff-del { --diff-gutter-fill: var(--dsw-alias-file-diff-deleted-gutter); --diff-marker: var(--dsw-alias-file-diff-deleted-marker); background: var(--dsw-alias-file-diff-deleted-bg); }
-/* The numbered gutter picks up the fill, and the marker is also a 3px inset bar
-   on the leading cell — the same double cue DSH's own diff draws. */
-.dpg-diff-add .dpg-diffNumber, .dpg-diff-del .dpg-diffNumber { background: var(--diff-gutter-fill); color: var(--diff-marker); }
-.dpg-diff-add .dpg-diffNumber:first-child, .dpg-diff-del .dpg-diffNumber:first-child { box-shadow: inset 3px 0 0 var(--diff-marker); }
-.dpg-diff-add .dpg-diffSign, .dpg-diff-del .dpg-diffSign { color: var(--diff-marker); }
-.dpg-diff-context .dpg-diffText { color: var(--dsw-alias-label-secondary); }
-.dpg-diffEmpty { background: var(--diff-empty-fill); }
+/* The "all changes" stack: one card per file, folded by its own header. The card
+   header is sticky so a long comparison still says which file it belongs to. */
+.dpg-stack { padding: 8px 8px 16px; }
+.dpg-card { margin-bottom: 10px; overflow: visible; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
+.dpg-cardHead { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; box-sizing: border-box; width: 100%; padding: 6px 8px; color: inherit; font: inherit; text-align: left; background: var(--dsw-alias-bg-layer-1); border: 0; border-radius: var(--dsw-radius-md); cursor: pointer; }
+.dpg-cardHead:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dpg-cardBody { min-height: 0; border-top: 0.5px solid var(--dsw-alias-border-l3); }
+/* A card whose body has not started loading yet; it is replaced as soon as it is
+   near the viewport, so a placeholder is all it needs to be. */
+.dpg-skeleton { height: 52px; margin: 8px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover); }
 /* A commit message's body: the one place in this panel where the reader may be
    reading prose rather than a path, so it wraps instead of truncating. */
 .dpg-commitMessage { padding: 2px 10px 6px; white-space: pre-wrap; word-break: break-word; }

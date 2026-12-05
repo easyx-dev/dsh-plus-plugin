@@ -9,7 +9,8 @@
 > 📦 **本仓库只代表一个插件**：插件名 `dsh-plus`，发布包 `@easyx/dsh-plus`。仓库根目录的
 > `dsh-plus/` 是插件主入口（唯一发布目标）；出站隧道与 `.agents` 命令桥是它内部的两个同级模块
 > `@dsh-plus/remote`、`@dsh-plus/agent-commands`，对话区 Mermaid 增强是第三个只占浏览器半边的
-> `@dsh-plus/markdown-ext`（均 `private: true`，构建时内联进主包）。
+> `@dsh-plus/markdown-ext`，工作台 Git 是第四个半 Host、半浏览器、并带一个懒加载分块的
+> `@dsh-plus/git-diff`（均 `private: true`，构建时内联进主包）。
 
 ## 文档
 
@@ -24,15 +25,17 @@
 ```
 docs/                      方案、验证证据、实施计划、风险、工程约定、隧道协议、relay 方案、部署
 dsh-plus/                  ★ 插件主入口 / 唯一发布包（@easyx/dsh-plus）
-  src/index.ts             宿主编排入口：合并 Config、装配 remote + agent-commands
-  src/client/index.tsx     唯一浏览器入口：装配 remote + markdown-ext 的 client
-  scripts/build.mjs        esbuild：宿主单文件 bundle + 浏览器单文件 bundle
-  dist/                    构建产物（gitignore）：index.js + client.js
+  src/index.ts             宿主编排入口：合并 Config、装配 remote + git-diff + agent-commands
+  src/client/index.tsx     唯一浏览器入口：装配 remote + git-diff + markdown-ext 的 client
+  src/client/diff-entry.tsx 对比组件分块的入口（@git-diff-view/react + 样式内联）
+  scripts/build.mjs        esbuild：宿主 bundle + 浏览器 bundle + 两个包内懒加载分块
+  dist/                    构建产物（gitignore）：index.js + client.js + client.*.js 分块
   cordis.patch.yml         bundle patch（[]，由 profile patch 显式挂载）
 packages/
   remote/                  私有模块：隧道 + 侧栏 Relay 入口与弹窗（源码 src/，测试产物 dist/）
   agent-commands/          私有模块：`.agents/{commands,prompts}` → `/` 斜杠命令（仅 Host）
   markdown-ext/            私有模块：对话区 mermaid 渲染增强（仅 client）
+  git-diff/                私有模块：工作台 Git（改动树 / 全部改动 / 提交历史 / 对比页）
 test/                      Vitest 测试：unit（纯逻辑）+ integration（真实 DSH / relay）
 package.json               根 workspace（npm workspaces；构建/打包/测试脚本）
 tsconfig.{base,host,client,test}.json
@@ -103,7 +106,7 @@ bundle 可执行与侧栏入口。
 | 第 2b 步 | 设备管理（列表/停用/吊销/立即断开）+ 审计 | ✅ 20/20 通过 |
 | 第 2c 步 | 硬化（强制 HTTPS/HSTS、路径分类） | ✅ 10/10 通过 |
 | 第 3 步 | 客户端半边的侧栏 Relay 入口（点登录 → relay 管理端账号授权） | ✅ 代码完成，实测可挂载 |
-| 第 4 步 | 工作台 Git（右栏标签：改动树 + diff + 提交历史） | ⛔ 已移除（2026-12-04，DSH 官方已提供该界面） |
+| 第 4 步 | 工作台 Git（右栏：左树 / 右 diff 同屏分栏，子模块折进同一棵树） | ✅ 已恢复（2026-12-05，diff 用 ucode 同款组件） |
 | 第 5 步 | 对话区 Markdown 增强（mermaid 围栏 → 图表） | ✅ 代码完成，`markdown-enhance` 3/3 通过 |
 
 > 进度数字是各阶段测试的检查项。第 2b/2c 步的**代码**已完成并实测通过；其中 2b 的「设备管理页」在 relay 仓。
@@ -134,11 +137,45 @@ bundle 可执行与侧栏入口。
 > ⚠️ 依赖平台内部 DOM 契约（`.md-code-block`、`[data-code-block-banner]`、`[data-code-block-content]`）。
 > `test/integration/markdown-enhance.test.ts` 是这条契约的唯一护栏：平台改版会让增强静默失效。
 
-### 第 4 步：工作台 Git（已移除）
+### 第 4 步：工作台 Git（已恢复）
 
-原「代码改动」标签页（改动树 + 提交历史 + 对比页）随 `packages/git-diff/` 一并删除：
-DSH 官方已提供代码改动/对比界面，插件里这份不再需要。宿主侧 4 条 `/api/git.*` 路由、
-`gitEnabled` / `gitTimeoutMs` 配置项与 `test/{unit,integration}/git-*` 用例同时消失。
+DSH 自带的改动界面是**按轮次**的（一轮对话前后快照出来的对比），看不到**整个仓库当前的
+暂存 / 未暂存状态**，也没有**提交历史**。这部分能力来自内部项目 **ucode**（`packages/ui/src/business/workbench/git/`
+与 `server/src/services/git/`），本插件按同一套设计重新实现：
+
+| 能力 | 落点 |
+|---|---|
+| **左树 / 右 diff 同屏分栏**（分隔条可拖、宽度记忆、双击复位） | `packages/git-diff/src/client/{GitBody,ChangesView}.tsx` |
+| 改动树（已暂存 / 未暂存、按目录折树、状态字母、增删行数、选中行高亮；**子模块折进同一棵树**，只在行上加徽标） | `ChangesView.tsx` + `tree.ts` |
+| 提交历史；点一条即在右栏看详情与逐文件对比 | `HistoryPanel/HistoryView` + `CommitTab.tsx` |
+| 对比（并排/单栏、换行、语法高亮、展开未变更区域） | 分块 `client.diff.js`（`@git-diff-view/react`） |
+| 宿主侧只读路由 | `src/git-routes.ts`：`/api/git.{status,diff,contents,log,show}`，都在 `ctx.connection.fetch` 栅栏内 |
+
+**diff 库与 ucode 是同一个**：`@git-diff-view/react`（`^0.1.8`），喂给它的是
+「两侧原文 + 一整段 patch」，与 ucode 的 `business/markdown/patch-diff.tsx` 完全同一种接法。
+两处刻意与 ucode 对齐、也和上一版手写渲染不同：
+
+- **语法高亮用 DSH 自己的 shiki**：库自带 lowlight，这里注册一个 `DiffHighlighter` 适配器
+  （`client/highlighter.ts`），把 `useCodeHighlighter` 的 `HighlightSpan[][]` 写成 HAST，
+  于是 diff 里的 token 与对话区代码块共用 `--shiki-*` 色板；
+- **配色映射而非另起一套**：`client/diff-theme.ts` 把库的 `--diff-*` 变量整组指到
+  `--dsw-alias-*`（含 `--dsw-alias-file-diff-*`），与 DSH 自带评审页同色。
+
+**布局**：与 ucode 的 workbench 一致——列表在左、对比在右，**同一个面板里分栏**，中间的分隔条可拖动
+（宽度记在 localStorage，双击复位）。因此对比不再是一个独立的右栏标签类型：它是「选中那一行」的
+详情，点文件不会把读者从正在读的树里带走。
+
+**不闪动**：面板每 `gitAutoRefreshMs` 轮询仓库，`GitStore.beginStatus()` 只置 `refreshing` 标记、
+**保留上一份就绪状态**，所以轮询不会把树与对比打回加载态；对比组件按「整份身份」做 key
+（文件/侧/提交/子模块），换文件才重挂载，因此刷新不会重解析 patch。
+
+**打包**：组件 + 解析器约 1.1 MB，做成包内懒加载分块 `dist/client.diff.js`，第一次打开对比页时
+由 `require.async("./client.diff.js")` 取回（与 `client.mermaid.js` 同一套外壳与断言）。
+样式以 `loader: { '.css': 'text' }` 取成字符串，由分块注入一个 `<style>`。
+
+配置项：`gitEnabled`（默认开）、`gitTimeoutMs`（10s）、`gitAutoRefreshMs`（5s，0=关）。
+安全口径不变：浏览器只给 Session 与仓库内相对路径，路径必须出现在宿主自己列出的结果集里；
+只读，没有任何提交/暂存写操作。
 
 ### 第 3 步：侧栏 Relay 入口与热更新
 

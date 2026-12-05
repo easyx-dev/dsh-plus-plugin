@@ -114,12 +114,19 @@ export function assertListed(value: string, listed: Iterable<string>): string {
   throw new GitRequestError(`file is not among this session's changed paths: ${JSON.stringify(value)}`)
 }
 
-/** Every repository-relative path one status result carries, de-duplicated. */
+/**
+ * Every changed path one status result carries, de-duplicated.
+ *
+ * An entry folded in from a submodule is listed under the *parent's* path (that
+ * is what the tree draws) but is compared inside the submodule's repository, so
+ * both halves have to survive: the caller proves the path was listed here and
+ * then addresses the comparison with the submodule it came from.
+ */
 export function changedPaths(payload: {
-  staged: readonly { path: string }[]
-  unstaged: readonly { path: string }[]
-  untracked: readonly { path: string }[]
-  conflicted: readonly { path: string }[]
+  staged: readonly { path: string; submodule?: string }[]
+  unstaged: readonly { path: string; submodule?: string }[]
+  untracked: readonly { path: string; submodule?: string }[]
+  conflicted: readonly { path: string; submodule?: string }[]
 }): Set<string> {
   const paths = new Set<string>()
   for (const group of [payload.staged, payload.unstaged, payload.untracked, payload.conflicted]) {
@@ -130,4 +137,24 @@ export function changedPaths(payload: {
     }
   }
   return paths
+}
+
+/**
+ * Find the submodule one changed path belongs to.
+ *
+ * @param payload - the status result the path came from.
+ * @param path - a changed path from that result.
+ * @returns the submodule's path, or `undefined` for the session's own repository.
+ */
+export function submoduleOf(payload: {
+  staged: readonly { path: string; submodule?: string }[]
+  unstaged: readonly { path: string; submodule?: string }[]
+  untracked: readonly { path: string; submodule?: string }[]
+  conflicted: readonly { path: string; submodule?: string }[]
+}, path: string): string | undefined {
+  for (const group of [payload.staged, payload.unstaged, payload.untracked, payload.conflicted]) {
+    const entry = group.find(file => file.path === path)
+    if (entry !== undefined) return entry.submodule
+  }
+  return undefined
 }

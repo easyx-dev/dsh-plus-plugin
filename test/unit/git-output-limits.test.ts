@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readFileDiff } from '../../packages/git-diff/src/git/diff.ts'
+import { readContents } from '../../packages/git-diff/src/git/contents.ts'
 import { readCommit, readLog } from '../../packages/git-diff/src/git/log.ts'
 import { readStatus } from '../../packages/git-diff/src/git/status.ts'
 import { createGitContext, type ScriptedHandler } from '../helpers/git-context.ts'
@@ -85,41 +85,61 @@ describe('git 输出上限与失败分类', () => {
 
   it('读取单侧对象失败时抛错，不伪装成该侧不存在', async () => {
     const ctx = contextOf((argv) => {
-      if (argv[1] === 'diff') return { exitCode: 0, stdout: '@@ -1 +1 @@\n-old\n+new\n' }
       if (argv[1] === 'show') return { exitCode: 128, stderr: 'fatal: unable to read tree deadbeef' }
       return { exitCode: 0, stdout: '' }
     })
 
     await expect(
-      readFileDiff(
+      readContents(
         ctx,
         'git',
         { root: '/repo', file: 'f.txt', source: 'staged' },
-        false,
         signal(),
         10_000,
       ),
     ).rejects.toThrow(/git show failed/i)
   })
 
+  // A gitlink names a commit in another repository, and `HEAD:<path>` in a
+  // repository with no commit yet names nothing at all. Both are "this side has
+  // no blob", worded as a name-resolution failure — not a corrupt object.
+  it.each([
+    ['gitlink', 'fatal: bad object HEAD:sub'],
+    ['unborn HEAD', "fatal: invalid object name 'HEAD'."],
+    ['unborn HEAD (older)', 'fatal: Not a valid object name :f.txt'],
+  ])('“%s”这样的命名失败也按该侧不存在处理', async (_label, stderr) => {
+    const ctx = contextOf((argv) => {
+      if (argv[1] === 'show') return { exitCode: 128, stderr }
+      return { exitCode: 0, stdout: '' }
+    })
+
+    const contents = await readContents(
+      ctx,
+      'git',
+      { root: '/repo', file: 'f.txt', source: 'staged' },
+      signal(),
+      10_000,
+    )
+    expect(contents.old).toBeUndefined()
+    expect(contents.new).toBeUndefined()
+  })
+
   it('明确的“对象不存在”仍按该侧不存在处理', async () => {
     const ctx = contextOf((argv) => {
-      if (argv[1] === 'diff') return { exitCode: 0, stdout: '@@ -1 +1 @@\n-old\n+new\n' }
       if (argv[1] === 'show') {
         return { exitCode: 128, stderr: "fatal: path 'f.txt' does not exist in 'HEAD'" }
       }
       return { exitCode: 0, stdout: '' }
     })
 
-    const diff = await readFileDiff(
+    const contents = await readContents(
       ctx,
       'git',
       { root: '/repo', file: 'f.txt', source: 'staged' },
-      false,
       signal(),
       10_000,
     )
-    expect(diff.oldText).toBeNull()
-    expect(diff.newText).toBeNull()
+    expect(contents.old).toBeUndefined()
+    expect(contents.new).toBeUndefined()
   })
 })
