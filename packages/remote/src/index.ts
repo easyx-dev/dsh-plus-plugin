@@ -29,11 +29,12 @@ import type { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
 import type { RemoteConfig } from './config.js'
 export { remoteConfigFields } from './config.js'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { relayHttpBase } from './bind.js'
 import { FrpcSupervisor, resolveFrpcBinary } from './frpc-supervisor.js'
+import { ensureFrpc } from './frpc-download.js'
 import { type LocalProxyHandle, listenLocalDshProxy } from './local-dsh-proxy.js'
 import { registerSettingsRoutes } from './settings-routes.js'
 import { readDeviceCredential, readStoredRelayUrl, resolveStoredCredential } from './enroll.js'
@@ -104,23 +105,61 @@ async function resolvePort(ctx: Context): Promise<number | undefined> {
 }
 
 /**
- * Root directory of the bundled frpc binaries.
+ * Where a fetched `frpc` is cached.
  *
- * Defaults to `<package>/assets/frpc`, which is where `scripts/fetch-frpc.mjs`
- * puts them and where the published tarball carries them. `DSH_PLUS_FRPC_DIR`
- * overrides it for a build that vendors binaries elsewhere.
+ * The published package ships **no** binary any more: an npm tarball carrying
+ * four multi-megabyte executables was read by npm's publish-time scanner as
+ * malware. The binary is fetched from the upstream frp release on first use and
+ * kept here, so a machine pays for it once.
  *
- * The path is derived from this module's own location, so it stays correct
- * regardless of the working directory the DSH process was started from.
+ * `DSH_PLUS_FRPC_DIR` still overrides the root, which is what a build that
+ * vendors binaries (or an air-gapped mirror) uses; `frpcPath` remains the
+ * highest-priority answer for a single operator-chosen binary.
  *
- * @returns absolute path to the asset directory (existence not checked here;
- *   `resolveFrpcBinary` decides).
+ * @param ctx - plugin context, for `DSH_HOME`.
+ * @returns absolute path to the cache root.
  */
-function frpcAssetDir(): string {
+function frpcCacheDir(ctx: Context): string {
   const env = process.env.DSH_PLUS_FRPC_DIR
   if (env !== undefined && env !== '') return env
-  // import.meta.url points at the bundled dist/index.js inside the package.
-  return fileURLToPath(new URL('../assets/frpc', import.meta.url))
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  return join(home, 'frp', 'bin')
+}
+
+/**
+ * Find `frpc`, downloading it into the cache when it is not there yet.
+ *
+ * The priority is the one `resolveFrpcBinary` documents — an explicit
+ * `frpcPath` wins, then `PATH`, then the cache — with the download inserted
+ * just before the cache lookup: a binary the operator installed is never
+ * replaced by one this plugin fetched.
+ *
+ * @param explicit - the configured `frpcPath`, possibly empty.
+ * @param cacheDir - where this plugin keeps a fetched binary.
+ * @param report - diagnostic sink, one line per event.
+ * @returns an absolute path, or `undefined` after reporting why there is none.
+ */
+async function resolveOrFetchFrpc(
+  explicit: string,
+  cacheDir: string,
+  report: (message: string) => void,
+): Promise<string | undefined> {
+  const installed = resolveFrpcBinary(explicit, undefined)
+  if (installed !== undefined) return installed
+
+  const fetched = await ensureFrpc(cacheDir, { platform: process.platform, arch: process.arch, report })
+  if (fetched.kind === 'ok') return fetched.binary
+  if (fetched.kind === 'unsupported') {
+    report(
+      `no frpc for ${fetched.platform}: the tunnel cannot start. Set frpcPath or put frpc on PATH`,
+    )
+    return undefined
+  }
+  report(
+    `could not fetch frpc (${fetched.message}): the tunnel cannot start. Set frpcPath, put frpc on PATH, ` +
+      'or set DSH_PLUS_FRPC_DIR to a directory holding <platform>/frpc',
+  )
+  return undefined
 }
 
 /**
@@ -419,14 +458,8 @@ export function registerRemote(ctx: Context, config: RemoteConfig): void {
         // frp is the only data plane now: the built-in protocol client is gone
         // (docs/08-frp-数据面方案.md §10). A missing binary is therefore a real
         // problem, reported rather than silently downgraded.
-        const binary = resolveFrpcBinary(config.frpcPath, frpcAssetDir())
-        if (binary === undefined) {
-          report(
-            'no frpc binary found: the tunnel cannot start. Set frpcPath or put ' +
-              'frpc on PATH (the relay is unreachable until then)',
-          )
-          return
-        }
+        const binary = await resolveOrFetchFrpc(config.frpcPath, frpcCacheDir(ctx), report)
+        if (binary === undefined) return
 
         frpc = await startFrpDataPlane(ctx, effectiveConfig, port, binary)
         if (frpc === undefined) {

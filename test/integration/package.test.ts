@@ -7,14 +7,13 @@ import { makeTempDir, removeDir } from '../helpers/temp.ts'
 
 const pkgDir = fileURLToPath(new URL('../../dsh-plus', import.meta.url))
 // Kept in sorted order: the assertion compares against a sorted `tar tzf`.
+// The tarball carries **no native executable**: an npm package containing four
+// multi-megabyte binaries was read by npm's publish-time scanner as malware and
+// got the publishing account suspended. `frpc` is fetched at run time instead
+// (packages/remote/src/frpc-download.ts), so this list is deliberately short —
+// a new entry here should be a deliberate decision, not a build side effect.
 const expectedFiles = [
   'package/README.md',
-  // The frpc binaries are platform assets the Host half ships alongside its
-  // bundle; all four supported platforms are expected in a release tarball.
-  'package/assets/frpc/darwin-arm64/frpc',
-  'package/assets/frpc/darwin-x64/frpc',
-  'package/assets/frpc/linux-arm64/frpc',
-  'package/assets/frpc/linux-x64/frpc',
   'package/cordis.patch.yml',
   'package/dist/client.diff.js',
   'package/dist/client.js',
@@ -58,6 +57,9 @@ describe('packed npm package', () => {
     expect(listed.stdout.trim().split('\n').sort()).toEqual(expectedFiles)
     expect(existsSync(join(extract, 'package/src'))).toBe(false)
     expect(existsSync(join(extract, 'package/packages'))).toBe(false)
+    // Nothing executable ships: this is the property the registry's scanner
+    // objected to, and the reason the account was suspended.
+    expect(existsSync(join(extract, 'package/assets'))).toBe(false)
   })
 
   it('declares a complete plugin manifest', () => {

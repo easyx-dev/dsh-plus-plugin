@@ -1,6 +1,6 @@
 {
   "name": "@easyx/dsh-plus",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "DSH 公网访问插件：出站隧道 + 侧栏 Relay 中继入口 + 对话区 Mermaid 增强 + 工作台 Git（改动树 / 历史 / 对比）。",
   "type": "module",
   "main": "dist/index.js",
@@ -15,7 +15,6 @@
     "dist/client.js",
     "dist/client.mermaid.js",
     "dist/client.diff.js",
-    "assets/frpc/",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -44,7 +43,6 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "fetch:frpc": "node scripts/fetch-frpc.mjs",
     "prepack": "node scripts/build.mjs"
   },
   "peerDependencies": {
