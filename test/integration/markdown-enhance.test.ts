@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { chromium, type Browser } from '@playwright/test'
 
 // The evaluate callbacks below run in the page, where DOM globals exist; the
@@ -21,6 +23,32 @@ import { dshAvailable, startDsh, type DshInstance } from '../helpers/dsh.ts'
  * suite must not depend on an account, a provider, or a live completion.
  */
 const describeIfDsh = dshAvailable() ? describe : describe.skip
+
+/**
+ * Whether the browser channel this suite asks for is installed.
+ *
+ * The suite drives a real DSH page, so it needs a browser binary. The `test`
+ * job installs only Node and the DSH CLI (Chromium belongs to the `e2e` job),
+ * and a developer machine usually has Chrome rather than Playwright's build.
+ * Probing first turns that into a skip instead of a suite-level launch error
+ * that would fail an otherwise healthy run.
+ *
+ * @returns whether Playwright can launch the configured channel.
+ */
+function browserAvailable(): boolean {
+  if ((process.env.PLAYWRIGHT_CHANNEL ?? 'chrome') !== 'chrome') {
+    try {
+      return existsSync(chromium.executablePath())
+    } catch {
+      return false
+    }
+  }
+  // A system Chrome: the launcher resolves the platform's usual locations.
+  const [command, args] = process.platform === 'darwin'
+    ? ['open', ['-Ra', 'Google Chrome']]
+    : ['sh', ['-c', 'command -v google-chrome || command -v google-chrome-stable']]
+  return spawnSync(command, args, { stdio: 'ignore' }).status === 0
+}
 
 /**
  * The markup the platform renders for a fenced block.
@@ -54,7 +82,7 @@ function pageFunction<Arg, Result>(body: string): (input: Arg) => Result {
 /** The page-side predicate that waits for the enhancement to install its stylesheet. */
 const STYLE_INSTALLED = 'return document.getElementById("dsh-markdown-ext") !== null'
 
-describeIfDsh('conversation markdown enhancement', () => {
+describe.skipIf(!dshAvailable() || !browserAvailable())('conversation markdown enhancement', () => {
   let dsh: DshInstance
   let browser: Browser
 

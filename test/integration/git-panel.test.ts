@@ -58,6 +58,12 @@ describe.skipIf(!dshAvailable())('Git panel routes', () => {
     gitAt(fixture, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', inner, 'sub'])
     gitAt(fixture, ['add', '.gitmodules', 'sub'])
     gitAt(fixture, ['commit', '--quiet', '-m', 'add submodule'])
+    // The submodule is its own repository, so it needs its own identity: this
+    // suite must not depend on a developer machine's global git config, and a
+    // CI runner has none (git aborts with "Author identity unknown").
+    gitAt(join(fixture, 'sub'), ['config', 'user.email', 'probe@example.com'])
+    gitAt(join(fixture, 'sub'), ['config', 'user.name', 'probe'])
+    gitAt(join(fixture, 'sub'), ['config', 'commit.gpgsign', 'false'])
     writeFileSync(join(fixture, 'sub/inner.txt'), 'inner one\ninner two\n')
     gitAt(join(fixture, 'sub'), ['commit', '--quiet', '-am', 'inner second'])
     // One uncommitted edit *inside* the submodule: its pointer is clean, so the
